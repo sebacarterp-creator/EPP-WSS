@@ -137,7 +137,12 @@ let forgotData = { username:"", rut:"" };
 let newUserForm = null;   // null = formulario cerrado (el administrador crea los usuarios)
 let userMgmtMsg = null;   // { type:"ok"|"err", text }
 let pwChange = {};        // contraseña nueva que escribe el administrador, por usuario/solicitud
-let pwOpenId = null;      // qué tarjeta tiene abierto el campo "cambiar contraseña"
+let pwOpenId = null;
+let personalList = [], cambiosList = [];
+let showPersonPicker = false, personSearch = "";
+let formPerson = null;
+let showDotacion = false, dotacionGrupo = "", dotacionSearch = "", personForm = null, dotMsg = null;
+let showCambios = false;      // qué tarjeta tiene abierto el campo "cambiar contraseña"
 let newPasswordValue = "", newPasswordConfirm = "";
 let cargos = [], centrosCosto = [], empresaContrato = "";
 
@@ -204,8 +209,14 @@ function movementLabel(m){
   else detalle = `Sin cambio de cantidad (stock ${after})`;
   return `${tipo}: ${detalle}`;
 }
-function isSupervisor(){ return profile && (profile.rol === "supervisor" || profile.rol === "administrador"); }
-function isAdmin(){ return profile && profile.rol === "administrador"; }
+const ROL_LABEL = { administrador:"Administrador", supervisor:"Coordinador", bodega:"Encargado de Bodega", trabajador:"Trabajador" };
+const ROLES_LIST = ["administrador","supervisor","bodega","trabajador"];
+function rolLabel(r){ return ROL_LABEL[r] || r || ""; }
+function isAdmin(){ return !!profile && profile.rol === "administrador"; }
+function isBodega(){ return !!profile && profile.rol === "bodega"; }
+function isCoordinador(){ return !!profile && profile.rol === "supervisor"; }
+function isGestor(){ return isAdmin() || isBodega(); }          // aprueba, rechaza, entrega e inventario
+function isSupervisor(){ return isGestor() || isCoordinador(); } // personal de gestión: ve stock, todas las pestañas y puede ingresar solicitudes
 
 /* ================= AUTH ================= */
 async function checkRecoveryLink(){
@@ -346,7 +357,7 @@ async function doLogout(){
 
 /* ================= DATA ================= */
 async function loadAll(){
-  await Promise.all([loadInventory(), loadSolicitudes(), loadNotifications(), loadPublicLists()]);
+  await Promise.all([loadInventory(), loadSolicitudes(), loadNotifications(), loadPublicLists(), loadPersonal(), loadCambios()]);
   lastUpdate = nowStamp();
 }
 
@@ -376,7 +387,7 @@ function totalStock(item){
 
 async function loadSolicitudes(){
   let query = sb.from("solicitudes").select("*, solicitud_items(*)").order("created_at", { ascending:false });
-  if(!isSupervisor()) query = query.eq("worker_id", session.user.id);
+  if(!isSupervisor()) query = query.eq("created_by", session.user.id);
   const { data } = await query;
   solicitudes = data || [];
 }
@@ -397,11 +408,15 @@ async function refresh(){ spinning = true; render(); await loadAll(); spinning =
 function setTab(t){ tab = t; render(); }
 
 /* ---- Nueva solicitud ---- */
-function openForm(){ showForm = true; formSelection = {}; formMotivo = ""; formFotoFile = null; formFotoPreview = null; render(); }
-function closeForm(){ showForm = false; render(); }
+function openForm(){ if(!formPerson){ openPersonPicker(); return; } showForm = true; formSelection = {}; formMotivo = ""; formFotoFile = null; formFotoPreview = null; render(); }
+function closeForm(){ showForm = false; formPerson = null; render(); }
 function toggleFormItem(id){
   if(formSelection[id]) delete formSelection[id];
-  else { const item = inventory.find(i=>i.id===id); formSelection[id] = { qty:1, option: item?.options ? "" : null }; }
+  else {
+    const item = inventory.find(i=>i.id===id);
+    const saved = formPerson?.tallas?.[id];
+    formSelection[id] = { qty:1, option: item?.options ? ((saved && item.options.includes(saved)) ? saved : "") : null };
+  }
   render();
 }
 function setFormQty(id, qty){ formSelection[id].qty = Math.max(1, qty); render(); }
@@ -412,24 +427,14 @@ function formIsComplete(){
   return entries.every(([id, sel]) => { const item = inventory.find(i=>i.id===id); return item?.options ? !!sel.option : true; });
 }
 async function submitForm(){
-  if(!formIsComplete()) return;
+  if(!formIsComplete() || !formPerson) return;
   const btn = document.getElementById("submit-form");
   if(btn){ btn.disabled = true; btn.textContent = "Enviando..."; }
-
-  const { data: sol, error } = await sb.from("solicitudes").insert({
-    worker_id: session.user.id, worker_name: profile.nombre, department: profile.centro_costo || "",
-    motivo: formMotivo.trim() || null,
-  }).select().single();
-
+  const items = Object.entries(formSelection).map(([id,sel]) => ({ item_id:id, qty:sel.qty, option: sel.option || "" }));
+  const { error } = await sb.rpc("crear_solicitud_personal", { p_personal_id: formPerson.id, p_motivo: formMotivo.trim() || null, p_items: items });
   if(error){ alert("Error al crear la solicitud: " + error.message); render(); return; }
-
-  const items = Object.entries(formSelection).map(([id,sel]) => ({
-    solicitud_id: sol.id, item_id: id, qty: sel.qty, option_value: sel.option || null,
-  }));
-  await sb.from("solicitud_items").insert(items);
-
-  showForm = false; tab = "espera";
-  await loadSolicitudes(); render();
+  showForm = false; formPerson = null; tab = "espera";
+  await Promise.all([loadSolicitudes(), loadPersonal()]); render();
 }
 
 /* ---- Supervisor ---- */
@@ -606,7 +611,7 @@ async function adminSetPassword(userId, key){
   render();
 }
 function openNewUserForm(){
-  newUserForm = { username:"", password:"", nombre:"", rut:"", cargo:"", centro_costo:"", grupo:"", rol:"trabajador" };
+  newUserForm = { username:"", password:"", nombre:"", rut:"", cargo:"", centro_costo:"", grupo:"", rol:"supervisor" };
   userMgmtMsg = null; render();
 }
 async function createUser(){
@@ -614,6 +619,7 @@ async function createUser(){
   if(!f.username.trim() || !f.password || !f.nombre.trim() || !f.rut.trim()){
     userMgmtMsg = { type:"err", text:"Completa usuario, contraseña, nombre completo y RUT." }; render(); return;
   }
+  if(f.rol === "supervisor" && !f.grupo){ userMgmtMsg = { type:"err", text:"Un Coordinador debe tener un grupo asignado." }; render(); return; }
   const r = await callAdminFn({ action:"create_user", ...f, username:f.username.trim() });
   if(r.error){ userMgmtMsg = { type:"err", text:r.error }; render(); return; }
   userMgmtMsg = { type:"ok", text:`Usuario "${f.username.trim().toLowerCase()}" creado. Entrégale su usuario y su contraseña.` };
@@ -700,9 +706,9 @@ async function confirmReject(){
 
   const { data: folio, error: folioErr } = await sb.rpc("get_next_folio_rechazo");
   if(!folioErr){
-    const { data: workerProfile } = await sb.from("profiles").select("rut,cargo").eq("id", sol.worker_id).single();
+    const { data: workerProfile } = await sb.from("personal").select("rut,cargo").eq("id", sol.personal_id).single();
     const payload = {
-      folio, solicitud_id: solicitudId, solicitud_item_id: itemId, worker_id: sol.worker_id,
+      folio, solicitud_id: solicitudId, solicitud_item_id: itemId, worker_id: sol.worker_id || null, personal_id: sol.personal_id || null,
       worker_name: sol.worker_name, worker_rut: workerProfile?.rut||"", worker_cargo: workerProfile?.cargo||"",
       item_name: itemName(itemRow.item_id), item_option: itemRow.option_value||null, item_qty: itemRow.qty,
       item_unit: invItem?.unit || "unidad",
@@ -871,13 +877,13 @@ async function generarCertificado(sol){
   if(!confirm("¿Confirmas la entrega? Se generará el registro con folio único y la solicitud pasará a Finalizadas.")) return;
   const { data: folio, error: folioErr } = await sb.rpc("get_next_folio");
   if(folioErr){ alert("No se pudo generar el folio: " + folioErr.message); return; }
-  const { data: workerProfile } = await sb.from("profiles").select("rut,cargo,centro_costo").eq("id", sol.worker_id).single();
+  const { data: workerProfile } = await sb.from("personal").select("rut,cargo,centro_costo").eq("id", sol.personal_id).single();
   const itemsAut = (sol.solicitud_items||[]).filter(it => it.status === "autorizado").map(it => ({
     name: itemName(it.item_id), qty: it.qty, option: it.option_value || null,
     unit: inventory.find(i=>i.id===it.item_id)?.unit || "unidad",
   }));
   const payload = {
-    folio, solicitud_id: sol.id, solicitud_fecha: sol.created_at, worker_id: sol.worker_id,
+    folio, solicitud_id: sol.id, solicitud_fecha: sol.created_at, worker_id: sol.worker_id || null, personal_id: sol.personal_id || null,
     worker_name: sol.worker_name, worker_rut: workerProfile?.rut || "",
     worker_cargo: workerProfile?.cargo || "", worker_centro_costo: workerProfile?.centro_costo || sol.department,
     contrato: empresaContrato, entrega_nombre: profile.nombre, entrega_cargo: profile.cargo || "",
@@ -1169,6 +1175,7 @@ function renderMainApp(){
             <div class="date">${new Date(s.created_at).toLocaleString('es-CL')}</div>
           </div>
           <div class="dept">${ICONS.building} ${s.department}</div>
+          ${isSupervisor() && s.created_by_name ? `<div class="dept" style="font-size:11px;">Ingresada por ${s.created_by_name}</div>` : ""}
           ${s.foto_url?`<img src="${s.foto_url}" class="foto-thumb" />`:""}
           ${s.motivo?`<div class="motivo">"${s.motivo}"</div>`:""}
           <ul class="items" style="list-style:none;padding:0;">
@@ -1189,7 +1196,7 @@ function renderMainApp(){
                 return `
                 <li style="display:flex;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid #f1f5f9;">
                   <span>• ${itemName(it.item_id)}${it.option_value?` (${it.option_value})`:''} — ${qtyWithUnit(it.qty, inventory.find(i=>i.id===it.item_id)?.unit)}${isSupervisor() && st==="pendiente"?` <span style="font-size:10px;">(stock: ${stockLabel(it.option_value ? sizeStock(it.item_id, it.option_value) : (inventory.find(i=>i.id===it.item_id)?.stock ?? 0))})</span>`:''}</span>
-                  ${isSupervisor() && st==="pendiente" ? `
+                  ${isGestor() && st==="pendiente" ? `
                     <span style="display:flex;gap:4px;">
                       <button data-item-action="autorizado" data-item-id="${it.id}" data-sol-id="${s.id}" style="border:none;background:${STATUS.autorizadas.hex};color:#fff;border-radius:6px;padding:3px 7px;font-size:10px;font-weight:700;cursor:pointer;">Aprobar</button>
                       <button data-open-reject="${it.id}" data-open-reject-sol="${s.id}" style="border:none;background:${STATUS.no_realizados.hex};color:#fff;border-radius:6px;padding:3px 7px;font-size:10px;font-weight:700;cursor:pointer;">Rechazar</button>
@@ -1198,7 +1205,7 @@ function renderMainApp(){
               }).join("")}
             `}
           </ul>
-          ${isSupervisor() && tab !== "no_realizados" && s.status==="autorizadas" ? `
+          ${isGestor() && tab !== "no_realizados" && s.status==="autorizadas" ? `
             <button style="background:${STATUS.finalizadas.hex};color:#fff;border:none;font-weight:700;font-size:12px;padding:8px;border-radius:10px;width:100%;cursor:pointer;margin-top:8px;" data-generar-cert="${s.id}">Marcar como entregado (genera registro)</button>` : ""}
           ${tab !== "no_realizados" && s.status==="finalizadas" ? `
             <button style="background:#f1f5f9;color:#334155;border:none;font-weight:700;font-size:12px;padding:8px;border-radius:10px;width:100%;cursor:pointer;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:6px;" data-ver-cert="${s.id}">${ICONS.download} Ver registro (PDF)</button>` : ""}
@@ -1208,9 +1215,9 @@ function renderMainApp(){
 
     <footer class="tabbar">${ICONS.fileTextSmall} Solicitudes enviadas</footer>
 
-    <div id="fab-slot">
+    ${isSupervisor() ? `<div id="fab-slot">
       <button id="fab-btn" title="Nueva solicitud">${ICONS.plus}</button>
-    </div>
+    </div>` : ""}
 
     ${menuOpen ? renderSideMenu() : ""}
     ${showForm ? renderFormModal() : ""}
@@ -1224,6 +1231,9 @@ function renderMainApp(){
     ${showPasswordRequests ? renderPasswordRequestsModal() : ""}
     ${showChangePassword ? renderChangePasswordModal() : ""}
     ${showInventoryHistory ? renderInventoryHistoryModal() : ""}
+    ${showPersonPicker ? renderPersonPickerModal() : ""}
+    ${showDotacion ? renderDotacionModal() : ""}
+    ${showCambios ? renderCambiosModal() : ""}
   `;
   attachAppEvents();
 }
@@ -1237,11 +1247,13 @@ function renderSideMenu(){
         <div style="font-weight:700;font-size:14px;color:#1e293b;">${profile?.nombre || ""}</div>
         <div style="font-size:11px;color:#94a3b8;">${profile?.cargo || ""}${profile?.centro_costo?` · ${profile.centro_costo}`:''}</div>
         ${profile?.grupo ? `<div style="font-size:11px;color:#94a3b8;">${profile.grupo} · Coordinador: ${GRUPO_COORDINADOR[profile.grupo]||'—'}</div>` : ""}
-        <span class="role-chip">${(profile?.rol||"").toUpperCase()}</span>
+        <span class="role-chip">${rolLabel(profile?.rol).toUpperCase()}</span>
       </div>
-      ${isAdmin() ? `<button class="menu-item" id="open-inventory">${ICONS.package} Inventario de EPP</button>` : ""}
-      ${isAdmin() ? `<button class="menu-item" id="open-inventory-history">${ICONS.fileTextSmall} Historial de inventario</button>` : ""}
+      ${isGestor() ? `<button class="menu-item" id="open-inventory">${ICONS.package} Inventario de EPP</button>` : ""}
+      ${isGestor() ? `<button class="menu-item" id="open-inventory-history">${ICONS.fileTextSmall} Historial de inventario</button>` : ""}
       ${isAdmin() ? `<button class="menu-item" id="open-user-mgmt">${ICONS.user} Gestionar usuarios</button>` : ""}
+      ${isAdmin() || isCoordinador() ? `<button class="menu-item" id="open-dotacion">${ICONS.user} ${isAdmin() ? "Dotación" : "Mi dotación"}</button>` : ""}
+      ${isAdmin() ? `<button class="menu-item" id="open-cambios">📋 Solicitudes de dotación${cambiosList.filter(c=>c.estado==="pendiente").length ? ` (${cambiosList.filter(c=>c.estado==="pendiente").length})` : ""}</button>` : ""}
       ${isAdmin() ? `<button class="menu-item" id="open-password-requests">🔑 Solicitudes de contraseña</button>` : ""}
       <button class="menu-item" id="open-change-password">🔒 Cambiar contraseña</button>
       <button class="menu-item" id="logout-btn">${ICONS.logout} Cerrar sesión</button>
@@ -1256,6 +1268,11 @@ function renderFormModal(){
   <div class="overlay" id="form-overlay">
     <div class="sheet">
       <div class="sheet-head"><h2>Nueva solicitud</h2><button class="icon-btn" id="form-close">${ICONS.x}</button></div>
+      ${formPerson ? `<div class="card" style="margin-bottom:12px;">
+        <div style="font-weight:700;font-size:13px;color:#1e293b;">${formPerson.nombre}</div>
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">${formPerson.cargo||""} · ${formPerson.grupo}</div>
+        <button id="change-person-btn" style="border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:5px 10px;font-size:11px;font-weight:700;color:#334155;cursor:pointer;">Cambiar persona</button>
+      </div>` : ""}
       <label>Equipo requerido</label>
       ${inventory.map(item => {
         const sel = formSelection[item.id];
@@ -1486,7 +1503,7 @@ function renderNewUserForm(){
     <label>Grupo</label>
     <select data-nu-field="grupo" style="${selStyle}">${opt(GRUPOS, f.grupo, "— sin grupo —")}</select>
     <label>Rol</label>
-    <select data-nu-field="rol" style="${selStyle}">${["trabajador","supervisor","administrador"].map(r=>`<option value="${r}" ${f.rol===r?'selected':''}>${r}</option>`).join("")}</select>
+    <select data-nu-field="rol" style="${selStyle}">${ROLES_LIST.map(r=>`<option value="${r}" ${f.rol===r?'selected':''}>${rolLabel(r)}</option>`).join("")}</select>
     <div style="display:flex;gap:8px;margin-top:4px;">
       <button id="create-user-btn" style="flex:1;background:#00A0AC;color:#fff;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">Crear usuario</button>
       <button id="cancel-new-user-btn" style="flex:1;background:#f1f5f9;color:#334155;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">Cancelar</button>
@@ -1511,7 +1528,7 @@ function renderUserManagementModal(){
           ${editing ? `
             <label>Rol</label>
             <select data-edit-field="rol" style="width:100%;border:1px solid #e2e8f0;border-radius:10px;padding:8px;font-size:13px;margin-bottom:8px;">
-              ${["trabajador","supervisor","administrador"].map(r=>`<option value="${r}" ${editingUser.rol===r?'selected':''}>${r}</option>`).join("")}
+              ${ROLES_LIST.map(r=>`<option value="${r}" ${editingUser.rol===r?'selected':''}>${rolLabel(r)}</option>`).join("")}
             </select>
             <label>Cargo</label>
             <select data-edit-field="cargo" style="width:100%;border:1px solid #e2e8f0;border-radius:10px;padding:8px;font-size:13px;margin-bottom:8px;">
@@ -1533,7 +1550,7 @@ function renderUserManagementModal(){
               <button id="cancel-user-btn" style="flex:1;background:#f1f5f9;color:#334155;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">Cancelar</button>
             </div>
           ` : `
-            <div style="font-size:12px;color:#475569;">Rol: <b>${u.rol}</b></div>
+            <div style="font-size:12px;color:#475569;">Rol: <b>${rolLabel(u.rol)}</b></div>
             <div style="font-size:12px;color:#475569;">Cargo: ${u.cargo || '—'}</div>
             <div style="font-size:12px;color:#475569;">Centro de costo: ${u.centro_costo || '—'}</div>
             <div style="font-size:12px;color:#475569;margin-bottom:8px;">Grupo: ${u.grupo || '—'}</div>
@@ -1633,13 +1650,239 @@ function renderExportModal(){
   </div>`;
 }
 
+/* ================= DOTACIÓN ================= */
+function normRut(r){ return String(r||"").replace(/[^0-9kK]/g,"").toLowerCase(); }
+async function loadPersonal(){
+  if(!isSupervisor()){ personalList = []; return; }
+  const { data } = await sb.from("personal").select("*").order("nombre");
+  personalList = data || [];
+}
+async function loadCambios(){
+  if(!(isAdmin() || isCoordinador())){ cambiosList = []; return; }
+  const { data } = await sb.from("personal_cambios").select("*").order("created_at", { ascending:false }).limit(150);
+  cambiosList = data || [];
+}
+function activePersonal(){ return personalList.filter(p => p.activo); }
+function matchPerson(p, q){
+  q = (q||"").trim().toLowerCase();
+  if(!q) return true;
+  return p.nombre.toLowerCase().includes(q) || (p.rut||"").toLowerCase().includes(q) || normRut(p.rut).includes(normRut(q)) && normRut(q) !== "";
+}
+function tallasResumen(p){
+  const e = Object.entries(p.tallas || {}).filter(([id]) => inventory.some(i => i.id === id));
+  return e.map(([id,v]) => `${itemName(id)}: ${v}`).join(" · ");
+}
+
+/* ---- Selector de persona (botón +) ---- */
+function openPersonPicker(){ menuOpen = false; showPersonPicker = true; personSearch = ""; render(); }
+function closePersonPicker(){ showPersonPicker = false; render(); }
+function pickPerson(id){
+  const p = personalList.find(x => x.id === id);
+  if(!p) return;
+  formPerson = p; showPersonPicker = false; showDotacion = false;
+  openForm();
+}
+function renderPickerList(){
+  const list = activePersonal().filter(p => matchPerson(p, personSearch));
+  if(list.length === 0) return `<p style="color:#94a3b8;font-size:13px;text-align:center;padding:16px 0;">Sin resultados</p>`;
+  return list.map(p => `
+    <button class="menu-item" data-pick-person="${p.id}" style="border:1px solid #e2e8f0;border-radius:12px;margin-bottom:8px;">
+      <div style="text-align:left;">
+        <div style="font-weight:700;font-size:13px;color:#1e293b;">${p.nombre}</div>
+        <div style="font-size:11px;color:#94a3b8;">${p.cargo||""}${isGestor() ? ` · ${p.grupo}` : ""}</div>
+      </div>
+    </button>`).join("");
+}
+function renderPersonPickerModal(){
+  return `
+  <div class="overlay" id="picker-overlay">
+    <div class="sheet">
+      <div class="sheet-head"><h2>¿Para quién es el EPP?</h2><button class="icon-btn" id="picker-close">${ICONS.x}</button></div>
+      <input type="text" id="picker-search" placeholder="Buscar por nombre o RUT" value="${escAttr(personSearch)}" />
+      <div id="picker-list">${renderPickerList()}</div>
+    </div>
+  </div>`;
+}
+function attachPickerItems(){
+  document.querySelectorAll("[data-pick-person]").forEach(el => el.addEventListener("click", () => pickPerson(el.dataset.pickPerson)));
+}
+
+/* ---- Panel de dotación ---- */
+async function openDotacion(){
+  menuOpen = false; showDotacion = true; personForm = null; dotMsg = null; dotacionSearch = "";
+  dotacionGrupo = isCoordinador() ? (profile.grupo || "") : (dotacionGrupo || "");
+  render();
+  await Promise.all([loadPersonal(), loadCambios()]);
+  render();
+}
+function closeDotacion(){ showDotacion = false; personForm = null; render(); }
+function dotacionVisible(){
+  let l = activePersonal();
+  if(isGestor() && dotacionGrupo) l = l.filter(p => p.grupo === dotacionGrupo);
+  return l.filter(p => matchPerson(p, dotacionSearch));
+}
+function renderDotacionList(){
+  const list = dotacionVisible();
+  if(list.length === 0) return `<p style="color:#94a3b8;font-size:13px;text-align:center;padding:16px 0;">Sin personas en esta lista</p>`;
+  return list.map(p => `
+    <div class="card" style="margin-bottom:8px;">
+      <div style="font-weight:700;font-size:13px;color:#1e293b;">${p.nombre}</div>
+      <div style="font-size:11px;color:#94a3b8;">RUT ${p.rut} · ${p.cargo||"—"}${isGestor() ? ` · ${p.grupo}` : ""}</div>
+      ${tallasResumen(p) ? `<div style="font-size:11px;color:#64748b;margin-top:3px;">Tallas guardadas: ${tallasResumen(p)}</div>` : ""}
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+        <button data-dot-solicitar="${p.id}" style="background:#00A0AC;color:#fff;border:none;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">Solicitar EPP</button>
+        ${isAdmin() ? `<button data-dot-edit="${p.id}" style="border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;color:#334155;cursor:pointer;">Editar</button>
+        <button data-dot-baja-admin="${p.id}" style="border:none;background:#fdeae4;color:#c0391a;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">Dar de baja</button>` : ""}
+        ${isCoordinador() ? `<button data-dot-baja-req="${p.id}" style="border:none;background:#fdeae4;color:#c0391a;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">Pedir baja</button>` : ""}
+      </div>
+    </div>`).join("");
+}
+function renderPersonForm(){
+  const f = personForm;
+  const selStyle = 'width:100%;border:1px solid #e2e8f0;border-radius:10px;padding:8px;font-size:13px;margin-bottom:8px;';
+  const opt = (arr, val, vacio) => `<option value="">${vacio}</option>` + arr.map(x=>`<option value="${escAttr(x)}" ${val===x?'selected':''}>${x}</option>`).join("");
+  const titulo = f.mode === "edit" ? "Editar persona" : (isAdmin() ? "Agregar persona" : "Pedir alta de persona");
+  return `
+  <div class="card" style="margin-bottom:12px;border:1px solid #00A0AC;">
+    <div style="font-weight:700;font-size:13px;color:#1e293b;margin-bottom:8px;">${titulo}</div>
+    <label>Nombre completo</label>
+    <input type="text" data-pf-field="nombre" value="${escAttr(f.nombre)}" />
+    <label>RUT</label>
+    <input type="text" data-pf-field="rut" placeholder="12.345.678-9" value="${escAttr(f.rut)}" />
+    <label>Cargo</label>
+    <select data-pf-field="cargo" style="${selStyle}">${opt(cargos.map(c=>c.nombre), f.cargo, "— sin cargo —")}</select>
+    <label>Centro de costo</label>
+    <select data-pf-field="centro_costo" style="${selStyle}">${opt(centrosCosto.map(c=>c.nombre), f.centro_costo, "— sin centro de costo —")}</select>
+    ${isAdmin() ? `<label>Grupo</label>
+    <select data-pf-field="grupo" style="${selStyle}">${opt(GRUPOS, f.grupo, "— selecciona grupo —")}</select>` : `<p style="font-size:11.5px;color:#00838F;margin:0 0 8px;">Se pedirá para tu grupo: <b>${profile.grupo}</b>. El administrador debe aprobarlo.</p>`}
+    <div style="display:flex;gap:8px;margin-top:4px;">
+      <button id="pf-save" style="flex:1;background:#00A0AC;color:#fff;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">${f.mode==="edit" ? "Guardar" : (isAdmin() ? "Agregar" : "Enviar solicitud")}</button>
+      <button id="pf-cancel" style="flex:1;background:#f1f5f9;color:#334155;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">Cancelar</button>
+    </div>
+  </div>`;
+}
+function estadoCambioLabel(c){
+  const col = c.estado === "aprobado" ? "#1d7a41" : c.estado === "rechazado" ? "#c0391a" : "#b7791f";
+  return `<span style="font-size:10px;font-weight:700;color:${col};text-transform:uppercase;">${c.estado}</span>`;
+}
+function renderDotacionModal(){
+  const grupos = GRUPOS.map(g => ({ g, n: activePersonal().filter(p => p.grupo === g).length }));
+  const mine = cambiosList.filter(c => c.solicitado_por === session.user.id).slice(0, 10);
+  return `
+  <div class="overlay" id="dot-overlay">
+    <div class="sheet">
+      <div class="sheet-head"><h2 style="display:flex;align-items:center;gap:8px;">${ICONS.user} ${isAdmin() ? "Dotación" : "Mi dotación"}</h2><button class="icon-btn" id="dot-close">${ICONS.x}</button></div>
+      ${dotMsg ? `<div class="${dotMsg.type==='ok'?'auth-ok':'auth-error'}">${dotMsg.text}</div>` : ""}
+      ${isGestor() ? `<select id="dot-grupo" style="width:100%;border:1px solid #e2e8f0;border-radius:10px;padding:8px;font-size:13px;margin-bottom:8px;">
+        <option value="">Todos los grupos (${activePersonal().length})</option>
+        ${grupos.map(x => `<option value="${x.g}" ${dotacionGrupo===x.g?'selected':''}>${x.g} (${x.n})</option>`).join("")}
+      </select>` : `<div style="font-size:12px;color:#64748b;margin-bottom:8px;">${profile.grupo || "Sin grupo"} · ${activePersonal().filter(p=>p.grupo===profile.grupo).length} personas</div>`}
+      ${personForm ? renderPersonForm() : (isAdmin() || isCoordinador() ? `<button class="menu-item" id="dot-add" style="border:1px dashed #00A0AC;border-radius:10px;margin-bottom:10px;color:#00838F;">${isAdmin() ? "+ Agregar persona" : "+ Pedir alta de persona"}</button>` : "")}
+      <input type="text" id="dot-search" placeholder="Buscar por nombre o RUT" value="${escAttr(dotacionSearch)}" />
+      <div id="dot-list">${renderDotacionList()}</div>
+      ${isCoordinador() && mine.length ? `<div style="border-top:1px solid #f1f5f9;margin-top:12px;padding-top:12px;">
+        <label>Mis solicitudes de dotación</label>
+        ${mine.map(c => `<div class="card" style="margin-bottom:6px;"><div style="font-size:12px;color:#334155;"><b>${c.tipo === "alta" ? "Alta" : "Baja"}</b> · ${c.nombre} ${estadoCambioLabel(c)}</div><div class="date">${new Date(c.created_at).toLocaleString('es-CL')}</div></div>`).join("")}
+      </div>` : ""}
+    </div>
+  </div>`;
+}
+function attachDotacionItems(){
+  document.querySelectorAll("[data-dot-solicitar]").forEach(el => el.addEventListener("click", () => pickPerson(el.dataset.dotSolicitar)));
+  document.querySelectorAll("[data-dot-edit]").forEach(el => el.addEventListener("click", () => {
+    const p = personalList.find(x => x.id === el.dataset.dotEdit); if(!p) return;
+    personForm = { mode:"edit", id:p.id, nombre:p.nombre, rut:p.rut, cargo:p.cargo||"", centro_costo:p.centro_costo||"", grupo:p.grupo }; dotMsg = null; render();
+  }));
+  document.querySelectorAll("[data-dot-baja-admin]").forEach(el => el.addEventListener("click", async () => {
+    const p = personalList.find(x => x.id === el.dataset.dotBajaAdmin); if(!p) return;
+    if(!confirm(`¿Dar de baja a ${p.nombre}? Ya no aparecerá en la dotación (su historial se conserva).`)) return;
+    const { error } = await sb.from("personal").update({ activo:false }).eq("id", p.id);
+    dotMsg = error ? { type:"err", text:error.message } : { type:"ok", text:`${p.nombre} fue dado de baja.` };
+    await loadPersonal(); render();
+  }));
+  document.querySelectorAll("[data-dot-baja-req]").forEach(el => el.addEventListener("click", async () => {
+    const p = personalList.find(x => x.id === el.dataset.dotBajaReq); if(!p) return;
+    const motivo = prompt(`Pedir la baja de ${p.nombre}.\nMotivo (opcional):`);
+    if(motivo === null) return;
+    const { error } = await sb.rpc("solicitar_baja_personal", { p_personal_id: p.id, p_motivo: motivo });
+    dotMsg = error ? { type:"err", text:error.message } : { type:"ok", text:"Solicitud de baja enviada. El administrador debe aprobarla." };
+    await loadCambios(); render();
+  }));
+}
+async function savePersonForm(){
+  const f = personForm;
+  if(!f.nombre.trim() || !normRut(f.rut)){ dotMsg = { type:"err", text:"Completa el nombre y el RUT." }; render(); return; }
+  if(isCoordinador()){
+    const { error } = await sb.rpc("solicitar_alta_personal", { p_nombre:f.nombre, p_rut:f.rut, p_cargo:f.cargo, p_centro_costo:f.centro_costo });
+    if(error){ dotMsg = { type:"err", text:error.message }; render(); return; }
+    personForm = null; dotMsg = { type:"ok", text:"Solicitud de alta enviada. El administrador debe aprobarla." };
+    await loadCambios(); render(); return;
+  }
+  if(!f.grupo){ dotMsg = { type:"err", text:"Selecciona el grupo." }; render(); return; }
+  const dup = personalList.find(p => normRut(p.rut) === normRut(f.rut) && p.id !== f.id);
+  const datos = { nombre:f.nombre.trim(), rut:f.rut.trim(), cargo:f.cargo||null, centro_costo:f.centro_costo||"DET-WSS", grupo:f.grupo };
+  let error;
+  if(f.mode === "edit"){
+    if(dup){ dotMsg = { type:"err", text:"Ese RUT ya pertenece a otra persona." }; render(); return; }
+    ({ error } = await sb.from("personal").update(datos).eq("id", f.id));
+  } else if(dup){
+    if(dup.activo){ dotMsg = { type:"err", text:"Ese RUT ya está en la dotación." }; render(); return; }
+    ({ error } = await sb.from("personal").update({ ...datos, activo:true }).eq("id", dup.id));
+  } else {
+    ({ error } = await sb.from("personal").insert(datos));
+  }
+  if(error){ dotMsg = { type:"err", text:error.message }; render(); return; }
+  personForm = null; dotMsg = { type:"ok", text:"Dotación actualizada." };
+  await loadPersonal(); render();
+}
+
+/* ---- Solicitudes de dotación (administrador) ---- */
+async function openCambios(){ menuOpen = false; showCambios = true; render(); await loadCambios(); render(); }
+function closeCambios(){ showCambios = false; render(); }
+async function resolverCambio(id, aprobar){
+  const c = cambiosList.find(x => x.id === Number(id));
+  if(!confirm(`¿${aprobar ? "Aprobar" : "Rechazar"} la solicitud de ${c?.tipo} de ${c?.nombre}?`)) return;
+  const { error } = await sb.rpc("resolver_cambio_personal", { p_id: Number(id), p_aprobar: aprobar });
+  if(error){ alert("No se pudo resolver: " + error.message); return; }
+  await Promise.all([loadCambios(), loadPersonal()]); render();
+}
+function renderCambiosModal(){
+  const pend = cambiosList.filter(c => c.estado === "pendiente");
+  const hist = cambiosList.filter(c => c.estado !== "pendiente").slice(0, 20);
+  return `
+  <div class="overlay" id="cambios-overlay">
+    <div class="sheet">
+      <div class="sheet-head"><h2>📋 Solicitudes de dotación</h2><button class="icon-btn" id="cambios-close">${ICONS.x}</button></div>
+      ${cambiosList.length === 0 ? `<p style="color:#94a3b8;font-size:13px;text-align:center;padding:20px 0;">Sin solicitudes</p>` : ""}
+      ${pend.length ? `<label>Pendientes</label>` : ""}
+      ${pend.map(c => `
+        <div class="card" style="margin-bottom:8px;">
+          <div style="font-weight:700;font-size:13px;color:#1e293b;">${c.tipo === "alta" ? "Alta" : "Baja"}: ${c.nombre}</div>
+          <div style="font-size:12px;color:#475569;">RUT ${c.rut||"—"} · ${c.cargo||"—"} · ${c.grupo}</div>
+          ${c.motivo ? `<div class="motivo">"${c.motivo}"</div>` : ""}
+          <div class="date" style="margin-bottom:8px;">Pide: ${c.solicitado_por_nombre||"—"} · ${new Date(c.created_at).toLocaleString('es-CL')}</div>
+          <div style="display:flex;gap:6px;">
+            <button data-cambio-ok="${c.id}" style="background:${STATUS.autorizadas.hex};color:#fff;border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Aprobar</button>
+            <button data-cambio-no="${c.id}" style="background:${STATUS.no_realizados.hex};color:#fff;border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Rechazar</button>
+          </div>
+        </div>`).join("")}
+      ${hist.length ? `<label style="margin-top:10px;">Resueltas</label>` : ""}
+      ${hist.map(c => `
+        <div class="card" style="margin-bottom:8px;opacity:.7;">
+          <div style="font-size:12px;color:#334155;"><b>${c.tipo === "alta" ? "Alta" : "Baja"}</b> · ${c.nombre} · ${c.grupo} ${estadoCambioLabel(c)}</div>
+          <div class="date">${c.resuelto_at ? new Date(c.resuelto_at).toLocaleString('es-CL') : ""}${c.resuelto_por_nombre ? ` · ${c.resuelto_por_nombre}` : ""}</div>
+        </div>`).join("")}
+    </div>
+  </div>`;
+}
+
 function attachAppEvents(){
   document.getElementById("menu-btn")?.addEventListener("click", ()=>{ menuOpen=true; render(); });
   document.getElementById("menu-close")?.addEventListener("click", ()=>{ menuOpen=false; render(); });
   document.getElementById("side-backdrop")?.addEventListener("click", ()=>{ menuOpen=false; render(); });
   document.getElementById("logout-btn")?.addEventListener("click", doLogout);
   document.getElementById("refresh-btn")?.addEventListener("click", refresh);
-  document.getElementById("fab-btn")?.addEventListener("click", ()=>{ menuOpen=false; openForm(); });
+  document.getElementById("fab-btn")?.addEventListener("click", ()=>{ menuOpen=false; formPerson=null; openPersonPicker(); });
   document.getElementById("notif-btn")?.addEventListener("click", openNotifs);
   document.getElementById("notif-close")?.addEventListener("click", ()=>{ showNotifs=false; render(); });
   document.getElementById("notif-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="notif-overlay"){ showNotifs=false; render(); } });
@@ -1753,6 +1996,44 @@ function attachAppEvents(){
   document.querySelectorAll("[data-toggle-pw]").forEach(el=>el.addEventListener("click", ()=>{ pwOpenId = (pwOpenId===el.dataset.togglePw) ? null : el.dataset.togglePw; render(); }));
   document.querySelectorAll("[data-pw-input]").forEach(el=>el.addEventListener("input", e=>{ pwChange[el.dataset.pwInput] = e.target.value; }));
   document.querySelectorAll("[data-pw-save]").forEach(el=>el.addEventListener("click", ()=>adminSetPassword(el.dataset.pwUser, el.dataset.pwSave)));
+
+  // Dotación, selector de persona y solicitudes de dotación
+  document.getElementById("change-person-btn")?.addEventListener("click", ()=>{ showForm=false; formPerson=null; openPersonPicker(); });
+  document.getElementById("picker-close")?.addEventListener("click", closePersonPicker);
+  document.getElementById("picker-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="picker-overlay") closePersonPicker(); });
+  document.getElementById("picker-search")?.addEventListener("input", e=>{
+    personSearch = e.target.value;
+    const box = document.getElementById("picker-list");
+    if(box){ box.innerHTML = renderPickerList(); attachPickerItems(); }
+  });
+  attachPickerItems();
+
+  document.getElementById("open-dotacion")?.addEventListener("click", openDotacion);
+  document.getElementById("dot-close")?.addEventListener("click", closeDotacion);
+  document.getElementById("dot-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="dot-overlay") closeDotacion(); });
+  document.getElementById("dot-grupo")?.addEventListener("change", e=>{ dotacionGrupo = e.target.value; render(); });
+  document.getElementById("dot-search")?.addEventListener("input", e=>{
+    dotacionSearch = e.target.value;
+    const box = document.getElementById("dot-list");
+    if(box){ box.innerHTML = renderDotacionList(); attachDotacionItems(); }
+  });
+  document.getElementById("dot-add")?.addEventListener("click", ()=>{
+    personForm = { mode:"alta", nombre:"", rut:"", cargo:"", centro_costo:"DET-WSS", grupo: isCoordinador() ? profile.grupo : (dotacionGrupo || "") };
+    dotMsg = null; render();
+  });
+  document.getElementById("pf-cancel")?.addEventListener("click", ()=>{ personForm = null; render(); });
+  document.getElementById("pf-save")?.addEventListener("click", savePersonForm);
+  document.querySelectorAll("[data-pf-field]").forEach(el=>{
+    const evt = el.tagName === "SELECT" ? "change" : "input";
+    el.addEventListener(evt, e=>{ personForm[el.dataset.pfField] = e.target.value; });
+  });
+  attachDotacionItems();
+
+  document.getElementById("open-cambios")?.addEventListener("click", openCambios);
+  document.getElementById("cambios-close")?.addEventListener("click", closeCambios);
+  document.getElementById("cambios-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="cambios-overlay") closeCambios(); });
+  document.querySelectorAll("[data-cambio-ok]").forEach(el=>el.addEventListener("click", ()=>resolverCambio(el.dataset.cambioOk, true)));
+  document.querySelectorAll("[data-cambio-no]").forEach(el=>el.addEventListener("click", ()=>resolverCambio(el.dataset.cambioNo, false)));
 }
 
 /* ================= INIT ================= */
