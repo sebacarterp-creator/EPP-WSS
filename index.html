@@ -414,7 +414,7 @@ function setTab(t){ tab = t; render(); }
 
 /* ---- Nueva solicitud ---- */
 function openForm(){ if(!formPerson){ openPersonPicker(); return; } showForm = true; formSelection = {}; formMotivo = ""; formFotoFile = null; formFotoPreview = null; render(); }
-function closeForm(){ showForm = false; formPerson = null; render(); }
+function closeForm(){ showForm = false; formPerson = null; formReturnTo = null; render(); }
 function toggleFormItem(id){
   if(formSelection[id]) delete formSelection[id];
   else {
@@ -438,7 +438,7 @@ async function submitForm(){
   const items = Object.entries(formSelection).map(([id,sel]) => ({ item_id:id, qty:sel.qty, option: sel.option || "", motivo: motivoFinal(sel) }));
   const { error } = await sb.rpc("crear_solicitud_personal", { p_personal_id: formPerson.id, p_motivo: null, p_items: items });
   if(error){ alert("Error al crear la solicitud: " + error.message); render(); return; }
-  showForm = false; formPerson = null; tab = "espera";
+  showForm = false; formPerson = null; formReturnTo = null; tab = "espera";
   await Promise.all([loadSolicitudes(), loadPersonal()]); render();
 }
 
@@ -1052,7 +1052,7 @@ const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que s
   [()=>!!rejectModal,         ()=>{ rejectModal = null; }],
   [()=>!!restockModal,        ()=>{ restockModal = null; }],
   [()=>!!itemEditor,          ()=>{ itemEditor = null; }],
-  [()=>showForm,              ()=>{ showForm = false; formPerson = null; }],
+  [()=>showForm,              ()=>{ showForm = false; formPerson = null; if(formReturnTo === "picker"){ showPersonPicker = true; personSearch = ""; } else if(formReturnTo === "dotacion"){ showDotacion = true; } formReturnTo = null; }],
   [()=>showPersonPicker,      ()=>{ showPersonPicker = false; }],
   [()=>showExportModal,       ()=>{ showExportModal = false; }],
   [()=>showNotifs,            ()=>{ showNotifs = false; }],
@@ -1065,6 +1065,7 @@ const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que s
   [()=>showInventory,         ()=>{ showInventory = false; }],
   [()=>menuOpen,              ()=>{ menuOpen = false; }],
 ];
+let formReturnTo = null; // desde dónde se abrió el formulario: al volver atrás se regresa ahí
 let histDepth = 0, histIgnore = 0, histReady = false, lastRootBack = 0;
 function openLayerCount(){ return BACK_LAYERS.filter(l => l[0]()).length; }
 function showExitToast(){
@@ -1730,6 +1731,7 @@ function closePersonPicker(){ showPersonPicker = false; render(); }
 function pickPerson(id){
   const p = personalList.find(x => x.id === id);
   if(!p) return;
+  formReturnTo = showPersonPicker ? "picker" : (showDotacion ? "dotacion" : null);
   formPerson = p; showPersonPicker = false; showDotacion = false;
   openForm();
 }
