@@ -1,8 +1,9 @@
-const CACHE = "epp-cache-v19";
+const CACHE = "epp-cache-v20";
 const ASSETS = ["./", "./index.html", "./manifest.json", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
+  // cache: "reload" evita que el navegador entregue una copia vieja al instalar
+  e.waitUntil(caches.open(CACHE).then((c) => Promise.all(ASSETS.map((u) => c.add(new Request(u, { cache: "reload" }))))));
   self.skipWaiting();
 });
 self.addEventListener("activate", (e) => {
@@ -10,14 +11,17 @@ self.addEventListener("activate", (e) => {
   self.clients.claim();
 });
 self.addEventListener("fetch", (e) => {
-  if (e.request.url.includes("supabase.co")) return; // nunca cachear llamadas a la base de datos
+  const req = e.request;
+  if (req.method !== "GET") return;
+  if (req.url.includes("supabase.co")) return; // nunca cachear llamadas a la base de datos
+  // Primero la red (siempre la versión más nueva); si no hay internet, la copia guardada
   e.respondWith(
-    caches.match(e.request).then((cached) =>
-      cached || fetch(e.request).then((res) => {
+    fetch(req, { cache: "no-cache" }).then((res) => {
+      if (res && res.ok && new URL(req.url).origin === self.location.origin) {
         const clone = res.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, clone));
-        return res;
-      }).catch(() => cached)
-    )
+        caches.open(CACHE).then((c) => c.put(req, clone));
+      }
+      return res;
+    }).catch(() => caches.match(req).then((cached) => cached || caches.match("./index.html")))
   );
 });
