@@ -157,6 +157,9 @@ let showPasswordRequests = false;
 let showChangePassword = false;
 let changePassValue = "", changePassConfirm = "", changePassError = "", changePassOk = "";
 let showInventoryHistory = false, inventoryMovements = [];
+let invCat = "epp"; // "epp" | "insumo": qué inventario se está viendo
+function itemCat(i){ return i.categoria || "epp"; }
+function formItemsSorted(){ return [...inventory].sort((a,b)=> (itemCat(a)==="insumo"?1:0) - (itemCat(b)==="insumo"?1:0)); }
 let showAddCargo = false, newCargoName = "", showAddCentroCosto = false, newCentroCostoName = "";
 let stockAddValue = {}; // itemId -> string del campo "sumar cantidad"
 let rejectModal = null; // { solicitudId, itemId, motivo }
@@ -172,7 +175,7 @@ const GRUPO_COORDINADOR = {
   "Grupo 5": "Hernán Alvear Cavieres",
   "Administrativos": "Claudio Pérez Abarca",
 };
-const NUMERO_OPTIONS = Array.from({length:12}, (_,i)=> String(34+i));
+const NUMERO_OPTIONS = ["7","8","9"].concat(Array.from({length:12}, (_,i)=> String(34+i)));
 let itemEditor = null; // null = cerrado; objeto con datos cuando está abierto
 
 function nowStamp(){
@@ -502,7 +505,7 @@ async function openInventoryHistory(){
 function closeInventoryHistory(){ showInventoryHistory = false; render(); }
 
 function openNewItemEditor(){
-  itemEditor = { id:null, name:"", unit:"unidad", stock:0, requiresOption:false, optionType:"talla", selected:new Set(), sizeStocks:{} };
+  itemEditor = { id:null, categoria:invCat, name:"", unit:"unidad", stock:0, requiresOption:false, optionType:"talla", selected:new Set(), sizeStocks:{} };
   render();
 }
 function openEditItemEditor(id){
@@ -511,7 +514,7 @@ function openEditItemEditor(id){
   const sizeStocks = {};
   (item.options||[]).forEach(ov => sizeStocks[ov] = String(sizeStock(item.id, ov)));
   itemEditor = {
-    id: item.id, name: item.name, unit: item.unit, stock: item.stock, originalStock: item.stock,
+    id: item.id, categoria: itemCat(item), name: item.name, unit: item.unit, stock: item.stock, originalStock: item.stock,
     requiresOption: !!item.options, optionType: isNumero ? "numero" : "talla",
     selected: new Set(item.options || []), sizeStocks,
   };
@@ -539,7 +542,7 @@ async function saveItemEditor(){
   const payload = {
     name: itemEditor.name.trim(), unit: itemEditor.unit.trim() || "unidad",
     stock: itemEditor.requiresOption ? totalDeTallas : (Number(itemEditor.stock) || 0),
-    option_label, options,
+    option_label, options, categoria: itemEditor.categoria || "epp",
   };
 
   let itemId = itemEditor.id;
@@ -878,7 +881,7 @@ async function generarCertificado(sol){
   const { data: folio, error: folioErr } = await sb.rpc("get_next_folio");
   if(folioErr){ alert("No se pudo generar el folio: " + folioErr.message); return; }
   const { data: workerProfile } = await sb.from("personal").select("rut,cargo,centro_costo").eq("id", sol.personal_id).single();
-  const itemsAut = (sol.solicitud_items||[]).filter(it => it.status === "autorizado").map(it => ({
+  const itemsAut = (sol.solicitud_items||[]).filter(it => it.status === "autorizado" && itemCat(inventory.find(i=>i.id===it.item_id) || {}) !== "insumo").map(it => ({
     name: itemName(it.item_id), qty: it.qty, option: it.option_value || null,
     unit: inventory.find(i=>i.id===it.item_id)?.unit || "unidad",
   }));
@@ -1249,7 +1252,8 @@ function renderSideMenu(){
         ${profile?.grupo ? `<div style="font-size:11px;color:#94a3b8;">${profile.grupo} · Coordinador: ${GRUPO_COORDINADOR[profile.grupo]||'—'}</div>` : ""}
         <span class="role-chip">${rolLabel(profile?.rol).toUpperCase()}</span>
       </div>
-      ${isGestor() ? `<button class="menu-item" id="open-inventory">${ICONS.package} Inventario de EPP</button>` : ""}
+      ${isGestor() ? `<button class="menu-item" id="open-inventory">${ICONS.package} Inventario de EPP</button>
+      <button class="menu-item" id="open-inventory-insumos">${ICONS.package} Inventario de insumos</button>` : ""}
       ${isGestor() ? `<button class="menu-item" id="open-inventory-history">${ICONS.fileTextSmall} Historial de inventario</button>` : ""}
       ${isAdmin() ? `<button class="menu-item" id="open-user-mgmt">${ICONS.user} Gestionar usuarios</button>` : ""}
       ${isAdmin() || isCoordinador() ? `<button class="menu-item" id="open-dotacion">${ICONS.user} ${isAdmin() ? "Dotación" : "Mi dotación"}</button>` : ""}
@@ -1273,13 +1277,13 @@ function renderFormModal(){
         <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">${formPerson.cargo||""} · ${formPerson.grupo}</div>
         <button id="change-person-btn" style="border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:5px 10px;font-size:11px;font-weight:700;color:#334155;cursor:pointer;">Cambiar persona</button>
       </div>` : ""}
-      <label>Equipo requerido</label>
-      ${inventory.map(item => {
+      ${formItemsSorted().map((item, idx, arr) => {
+        const catHead = (idx === 0 || itemCat(arr[idx-1]) !== itemCat(item)) ? `<label>${itemCat(item)==="insumo" ? "Insumos (no salen en el registro firmado)" : "Equipo requerido"}</label>` : "";
         const sel = formSelection[item.id];
         const active = !!sel;
         const needsOption = !!item.options;
         const missingOption = active && needsOption && !sel.option;
-        return `
+        return `${catHead}
         <div class="item-row ${active?'active':''}">
           <div data-toggle="${item.id}" style="flex:1;cursor:pointer;">
             <div class="name">${item.name}</div>
@@ -1307,8 +1311,8 @@ function renderInventoryModal(){
   return `
   <div class="overlay" id="inv-overlay">
     <div class="sheet">
-      <div class="sheet-head"><h2 style="display:flex;align-items:center;gap:8px;">${ICONS.package} Inventario de EPP</h2><button class="icon-btn" id="inv-close">${ICONS.x}</button></div>
-      ${inventory.map(item => `
+      <div class="sheet-head"><h2 style="display:flex;align-items:center;gap:8px;">${ICONS.package} ${invCat==="insumo" ? "Inventario de insumos" : "Inventario de EPP"}</h2><button class="icon-btn" id="inv-close">${ICONS.x}</button></div>
+      ${inventory.filter(i => itemCat(i) === invCat).map(item => `
         <div class="item-row" style="flex-direction:column;align-items:stretch;">
           <div style="display:flex;align-items:center;">
             <div style="flex:1;"><div class="name">${item.name}</div><div class="stock">${item.unit}${item.option_label?` · ${item.option_label}`:''}</div></div>
@@ -1891,7 +1895,8 @@ function attachAppEvents(){
   document.getElementById("export-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="export-overlay") closeExportModal(); });
   document.querySelectorAll("[data-export-worker]").forEach(el=>el.addEventListener("click", ()=>exportExcel(el.dataset.exportWorker)));
 
-  document.getElementById("open-inventory")?.addEventListener("click", ()=>{ menuOpen=false; showInventory=true; render(); });
+  document.getElementById("open-inventory")?.addEventListener("click", ()=>{ menuOpen=false; invCat="epp"; showInventory=true; render(); });
+  document.getElementById("open-inventory-insumos")?.addEventListener("click", ()=>{ menuOpen=false; invCat="insumo"; showInventory=true; render(); });
   document.getElementById("inv-close")?.addEventListener("click", ()=>{ showInventory=false; render(); });
   document.getElementById("inv-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="inv-overlay"){ showInventory=false; render(); } });
   document.getElementById("new-item-btn")?.addEventListener("click", openNewItemEditor);
