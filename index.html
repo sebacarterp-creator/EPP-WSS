@@ -247,6 +247,120 @@ async function checkRecoveryLink(){
   return false;
 }
 
+/* ================= HUELLA / ROSTRO (candado local con WebAuthn) ================= */
+// La huella se verifica en el celular (Android la gestiona). La sesión sigue siendo la de Supabase; esto solo bloquea la app.
+let bioSupported = false, showBio = false, lockMsg = "", bioBusy = false, skipLockOnce = false, bioError = "";
+const BIO_AFTER_OPTIONS = [[0,"Cada vez que abro la app"],[1,"Si estuvo en segundo plano más de 1 minuto"],[5,"Si estuvo en segundo plano más de 5 minutos"],[15,"Si estuvo en segundo plano más de 15 minutos"],[60,"Si estuvo en segundo plano más de 1 hora"]];
+function bioKey(){ return "epp_bio_" + (session?.user?.id || ""); }
+function bioHiddenKey(){ return "epp_hidden_" + (session?.user?.id || ""); }
+function bioConfig(){ try{ return JSON.parse(localStorage.getItem(bioKey()) || "null"); }catch(e){ return null; } }
+function bioSave(c){ try{ if(c) localStorage.setItem(bioKey(), JSON.stringify(c)); else localStorage.removeItem(bioKey()); }catch(e){} }
+function b64u(buf){ return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,""); }
+function unb64u(str){ str = str.replace(/-/g,"+").replace(/_/g,"/"); while(str.length % 4) str += "="; return Uint8Array.from(atob(str), c => c.charCodeAt(0)); }
+if(window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable){
+  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v => { bioSupported = !!v; }).catch(()=>{});
+}
+function shouldLockNow(){
+  if(skipLockOnce || !session) return false;
+  const c = bioConfig();
+  if(!c || !c.enabled) return false;
+  const after = Number(c.after) || 0;
+  if(after === 0) return true;
+  const hidden = Number(localStorage.getItem(bioHiddenKey()) || 0);
+  return !hidden || (Date.now() - hidden) >= after * 60000;
+}
+async function bioRegister(){
+  bioError = "";
+  try{
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp: { name: "Solicitudes EPP" },
+      user: { id: new TextEncoder().encode(session.user.id), name: profile?.username || session.user.email || "usuario", displayName: profile?.nombre || "Usuario" },
+      pubKeyCredParams: [{ type:"public-key", alg:-7 }, { type:"public-key", alg:-257 }],
+      authenticatorSelection: { authenticatorAttachment:"platform", userVerification:"required", residentKey:"discouraged" },
+      timeout: 60000, attestation: "none",
+    }});
+    bioSave({ enabled:true, credId: b64u(cred.rawId), after: (bioConfig()?.after ?? 5) });
+    return true;
+  }catch(e){
+    bioError = (e && e.name === "NotAllowedError") ? "Se canceló o no se pudo verificar. Intenta de nuevo." : "No se pudo activar: " + (e?.message || e);
+    return false;
+  }
+}
+async function bioVerify(){
+  const c = bioConfig();
+  if(!c?.credId) return false;
+  try{
+    await navigator.credentials.get({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: [{ type:"public-key", id: unb64u(c.credId) }],
+      userVerification: "required", timeout: 60000,
+    }});
+    return true;
+  }catch(e){ return false; }
+}
+async function tryBiometricUnlock(){
+  if(bioBusy || view !== "locked") return;
+  bioBusy = true; lockMsg = ""; 
+  const ok = await bioVerify();
+  bioBusy = false;
+  if(ok){ view = "app"; lockMsg = ""; render(); }
+  else { lockMsg = "No se pudo verificar la huella. Intenta de nuevo o ingresa con tu contraseña."; if(view === "locked") render(); }
+}
+function lockApp(){ // al volver a la app desde segundo plano
+  if(view === "app" && shouldLockNow()){ view = "locked"; menuOpen = false; render(); tryBiometricUnlock(); }
+}
+document.addEventListener("visibilitychange", () => {
+  if(!session) return;
+  if(document.visibilityState === "hidden"){ try{ localStorage.setItem(bioHiddenKey(), String(Date.now())); }catch(e){} }
+  else lockApp();
+});
+window.addEventListener("pagehide", () => { if(session){ try{ localStorage.setItem(bioHiddenKey(), String(Date.now())); }catch(e){} } });
+function renderLockScreen(){
+  return renderAuthShell(`
+    <div style="text-align:center;font-size:54px;margin:6px 0 10px;">👆</div>
+    <p style="text-align:center;font-size:13px;color:#475569;margin:0 0 14px;">Confirma tu identidad con tu huella o rostro para entrar.</p>
+    ${lockMsg ? `<div class="auth-error">${lockMsg}</div>` : ""}
+    <button class="submit-btn" id="lock-retry" style="background:#00A0AC;">${bioBusy ? "Verificando..." : "Usar huella"}</button>
+    <button id="lock-pass" style="width:100%;border:none;background:none;color:#00838F;font-weight:700;font-size:13px;margin-top:14px;cursor:pointer;text-decoration:underline;">Ingresar con contraseña</button>
+  `);
+}
+function renderBioModal(){
+  const c = bioConfig(), on = !!(c && c.enabled);
+  return `
+  <div class="overlay" id="bio-overlay">
+    <div class="sheet">
+      <div class="sheet-head"><h2>👆 Entrar con huella</h2><button class="icon-btn" id="bio-close">${ICONS.x}</button></div>
+      ${!bioSupported ? `<p style="font-size:13px;color:#475569;">Este celular o navegador no permite usar la huella o el rostro en la app. Revisa que tengas una huella o un bloqueo de pantalla configurado en el celular.</p>` : `
+        ${bioError ? `<div class="auth-error">${bioError}</div>` : ""}
+        <p style="font-size:12.5px;color:#475569;margin:0 0 12px;">Al abrir la app te pedirá tu huella o rostro antes de mostrar nada. Si no quieres usarla, puedes ingresar con tu contraseña. Se guarda solo en este celular.</p>
+        <button class="submit-btn" id="bio-toggle" style="background:${on?'#E4572E':'#00A0AC'};">${on ? "Desactivar huella en este celular" : "Activar huella en este celular"}</button>
+        ${on ? `
+          <label style="margin-top:14px;">¿Cuándo pedir la huella?</label>
+          <select id="bio-after" style="width:100%;border:1px solid #e2e8f0;border-radius:10px;padding:10px;font-size:13px;font-family:inherit;">
+            ${BIO_AFTER_OPTIONS.map(([v,l]) => `<option value="${v}" ${(Number(c.after)||0)===v?'selected':''}>${l}</option>`).join("")}
+          </select>` : ""}
+      `}
+    </div>
+  </div>`;
+}
+function attachBioEvents(){
+  document.getElementById("open-bio")?.addEventListener("click", ()=>{ menuOpen=false; showBio=true; bioError=""; render(); });
+  document.getElementById("bio-close")?.addEventListener("click", ()=>{ showBio=false; render(); });
+  document.getElementById("bio-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="bio-overlay"){ showBio=false; render(); } });
+  document.getElementById("bio-toggle")?.addEventListener("click", async ()=>{
+    const c = bioConfig();
+    if(c && c.enabled){ bioSave(null); bioError = ""; render(); return; }
+    const ok = await bioRegister();
+    render();
+  });
+  document.getElementById("bio-after")?.addEventListener("change", (e)=>{ const c = bioConfig(); if(c){ c.after = Number(e.target.value); bioSave(c); } });
+}
+function attachLockEvents(){
+  document.getElementById("lock-retry")?.addEventListener("click", tryBiometricUnlock);
+  document.getElementById("lock-pass")?.addEventListener("click", doLogout);
+}
+
 async function initAuth(){
   // Aviso de respaldo por si el evento llega después de esta revisión inicial.
   sb.auth.onAuthStateChange(async (event, sess) => {
@@ -256,7 +370,7 @@ async function initAuth(){
       render();
       return;
     }
-    if(session && !profile && view !== "reset_password"){ await loadProfile(); view = "app"; await loadAll(); render(); }
+    if(session && !profile && view !== "reset_password"){ await loadProfile(); if(view !== "locked") view = "app"; render(); if(view === "locked") tryBiometricUnlock(); }
     if(!session && view !== "reset_password"){ profile = null; view = "login"; render(); }
   });
 
@@ -267,6 +381,7 @@ async function initAuth(){
   session = data.session;
   if(session){ await loadProfile(); } else { view = "login"; }
   render();
+  if(view === "locked") tryBiometricUnlock();
 }
 
 async function loadPublicLists(){
@@ -283,7 +398,8 @@ async function loadPublicLists(){
 async function loadProfile(){
   const { data, error } = await sb.from("profiles").select("*").eq("id", session.user.id).single();
   if(!error) profile = data;
-  view = "app";
+  const lock = shouldLockNow(); skipLockOnce = false;
+  view = lock ? "locked" : "app";
   await loadAll();
 }
 
@@ -309,9 +425,10 @@ async function doLogin(){
   authError = "";
   if(!loginData.usuario.trim() || !loginData.password){ authError = "Ingresa tu usuario y contraseña."; render(); return; }
   authLoading = true; render();
+  skipLockOnce = true;
   const { error } = await sb.auth.signInWithPassword({ email: usernameToEmail(loginData.usuario), password: loginData.password });
   authLoading = false;
-  if(error){ authError = traducirError(error.message); render(); return; }
+  if(error){ skipLockOnce = false; authError = traducirError(error.message); render(); return; }
 }
 
 async function doForgot(){
@@ -337,7 +454,7 @@ async function submitNewPassword(){
   if(error){ authError = traducirError(error.message); render(); return; }
   newPasswordValue = ""; newPasswordConfirm = "";
   authOk = "Contraseña actualizada. Ya puedes usar la app.";
-  await loadProfile(); view = "app"; await loadAll(); render();
+  skipLockOnce = true; await loadProfile(); view = "app"; render();
 }
 
 function togglePwVisibility(id, btn){
@@ -1051,6 +1168,7 @@ function renderCore(){
   if(view === "loading"){ app.innerHTML = `<div class="loading-screen">Cargando…</div>`; return; }
   if(view === "login"){ app.innerHTML = renderAuthShell(renderLoginForm()); attachAuthEvents(); return; }
   if(view === "forgot"){ app.innerHTML = renderAuthShell(renderForgotForm()); attachAuthEvents(); return; }
+  if(view === "locked"){ app.innerHTML = renderLockScreen(); attachLockEvents(); return; }
   if(view === "reset_password"){ app.innerHTML = renderAuthShell(renderResetPasswordForm()); attachAuthEvents(); return; }
   renderMainApp();
 
@@ -1072,6 +1190,7 @@ const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que s
   [()=>showExportModal,       ()=>{ showExportModal = false; }],
   [()=>showNotifs,            ()=>{ showNotifs = false; }],
   [()=>showChangePassword,    ()=>{ showChangePassword = false; }],
+  [()=>showBio,               ()=>{ showBio = false; }],
   [()=>showPasswordRequests,  ()=>{ showPasswordRequests = false; }],
   [()=>showUserManagement,    ()=>{ showUserManagement = false; editingUser = null; }],
   [()=>showInventoryHistory,  ()=>{ showInventoryHistory = false; }],
@@ -1307,6 +1426,7 @@ function renderMainApp(){
     ${showPersonPicker ? renderPersonPickerModal() : ""}
     ${showDotacion ? renderDotacionModal() : ""}
     ${showCambios ? renderCambiosModal() : ""}
+    ${showBio ? renderBioModal() : ""}
   `;
   attachAppEvents();
 }
@@ -1329,6 +1449,7 @@ function renderSideMenu(){
       ${isAdmin() || isCoordinador() ? `<button class="menu-item" id="open-dotacion">${ICONS.user} ${isAdmin() ? "Dotación" : "Mi dotación"}</button>` : ""}
       ${isAdmin() ? `<button class="menu-item" id="open-cambios">📋 Solicitudes de dotación${cambiosList.filter(c=>c.estado==="pendiente").length ? ` (${cambiosList.filter(c=>c.estado==="pendiente").length})` : ""}</button>` : ""}
       ${isAdmin() ? `<button class="menu-item" id="open-password-requests">🔑 Solicitudes de contraseña</button>` : ""}
+      <button class="menu-item" id="open-bio">👆 Entrar con huella</button>
       <button class="menu-item" id="open-change-password">🔒 Cambiar contraseña</button>
       <button class="menu-item" id="logout-btn">${ICONS.logout} Cerrar sesión</button>
     </div>
@@ -2062,6 +2183,7 @@ function attachAppEvents(){
   document.getElementById("open-user-mgmt")?.addEventListener("click", openUserManagement);
   document.getElementById("open-password-requests")?.addEventListener("click", openPasswordRequests);
   document.getElementById("open-change-password")?.addEventListener("click", openChangePassword);
+  attachBioEvents();
   document.getElementById("changepass-close")?.addEventListener("click", closeChangePassword);
   document.getElementById("changepass-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="changepass-overlay") closeChangePassword(); });
   const cp1 = document.getElementById("cp-1"), cp2 = document.getElementById("cp-2");
