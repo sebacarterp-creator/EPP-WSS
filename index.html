@@ -954,8 +954,9 @@ function buildCertificadoPDF(cert){
   doc.text("Contrato:  " + (cert.contrato||""), M+2, y+4.6);
   y += rowH;
 
-  doc.rect(M, y, CW, rowH);
+  doc.rect(M, y, CW/2, rowH); doc.rect(M+CW/2, y, CW/2, rowH);
   doc.text("Fecha de solicitud:  " + new Date(cert.solicitud_fecha || cert.created_at).toLocaleDateString('es-CL'), M+2, y+4.6);
+  doc.text("Fecha de entrega:  " + new Date(cert.created_at).toLocaleDateString('es-CL'), M+CW/2+2, y+4.6);
   y += rowH + 4;
 
   sectionHeader("ELEMENTOS DE PROTECCION PERSONAL (E.P.P.) ENTREGADOS");
