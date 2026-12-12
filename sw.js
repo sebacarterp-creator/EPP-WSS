@@ -1,4 +1,4 @@
-const CACHE = "epp-cache-v11";
+const CACHE = "epp-cache-v12";
 const ASSETS = ["./", "./index.html", "./manifest.json", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
