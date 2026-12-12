@@ -362,6 +362,7 @@ async function doLogout(){
 
 /* ================= DATA ================= */
 async function loadAll(){
+  loadDrafts();
   await Promise.all([loadInventory(), loadSolicitudes(), loadNotifications(), loadPublicLists(), loadPersonal(), loadCambios()]);
   lastUpdate = nowStamp();
 }
@@ -413,8 +414,8 @@ async function refresh(){ spinning = true; render(); await loadAll(); spinning =
 function setTab(t){ tab = t; render(); }
 
 /* ---- Nueva solicitud ---- */
-function openForm(){ if(!formPerson){ openPersonPicker(); return; } showForm = true; formSelection = {}; formMotivo = ""; formFotoFile = null; formFotoPreview = null; render(); }
-function closeForm(){ showForm = false; formPerson = null; formReturnTo = null; render(); }
+function openForm(){ if(!formPerson){ openPersonPicker(); return; } showForm = true; formSelection = drafts[formPerson.id] ? JSON.parse(JSON.stringify(drafts[formPerson.id].selection)) : {}; formMotivo = ""; formFotoFile = null; formFotoPreview = null; render(); }
+function closeForm(){ commitFormDraft(); showForm = false; formPerson = null; formReturnTo = null; render(); }
 function toggleFormItem(id){
   if(formSelection[id]) delete formSelection[id];
   else {
@@ -431,15 +432,29 @@ function formIsComplete(){
   if(entries.length===0) return false;
   return entries.every(([id, sel]) => { const item = inventory.find(i=>i.id===id); return item?.options ? !!sel.option : true; });
 }
-async function submitForm(){
+function submitForm(){ // "Guardar en la lista": el envío real se hace desde el selector con "Enviar todas"
   if(!formIsComplete() || !formPerson) return;
-  const btn = document.getElementById("submit-form");
-  if(btn){ btn.disabled = true; btn.textContent = "Enviando..."; }
-  const items = Object.entries(formSelection).map(([id,sel]) => ({ item_id:id, qty:sel.qty, option: sel.option || "", motivo: motivoFinal(sel) }));
-  const { error } = await sb.rpc("crear_solicitud_personal", { p_personal_id: formPerson.id, p_motivo: null, p_items: items });
-  if(error){ alert("Error al crear la solicitud: " + error.message); render(); return; }
-  showForm = false; formPerson = null; formReturnTo = null; tab = "espera";
-  await Promise.all([loadSolicitudes(), loadPersonal()]); render();
+  commitFormDraft();
+  showForm = false; formPerson = null; formReturnTo = null;
+  showPersonPicker = true; personSearch = "";
+  render();
+}
+async function sendAllDrafts(){
+  if(sendingDrafts) return;
+  const ids = Object.keys(drafts).filter(id => !draftIncomplete(drafts[id]));
+  if(!ids.length){ alert("No hay solicitudes completas para enviar."); return; }
+  if(!confirm(`¿Enviar ${ids.length} solicitud${ids.length===1?"":"es"}?`)) return;
+  sendingDrafts = true; draftErrors = {}; render();
+  for(const id of ids){
+    const items = Object.entries(drafts[id].selection).map(([itemId,sel]) => ({ item_id:itemId, qty:sel.qty, option: sel.option || "", motivo: motivoFinal(sel) }));
+    const { error } = await sb.rpc("crear_solicitud_personal", { p_personal_id: id, p_motivo: null, p_items: items });
+    if(error) draftErrors[id] = error.message; else delete drafts[id];
+    saveDrafts();
+  }
+  sendingDrafts = false;
+  await Promise.all([loadSolicitudes(), loadPersonal()]);
+  if(Object.keys(draftErrors).length === 0 && Object.keys(drafts).length === 0){ showPersonPicker = false; tab = "espera"; }
+  render();
 }
 
 /* ---- Supervisor ---- */
@@ -1052,7 +1067,7 @@ const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que s
   [()=>!!rejectModal,         ()=>{ rejectModal = null; }],
   [()=>!!restockModal,        ()=>{ restockModal = null; }],
   [()=>!!itemEditor,          ()=>{ itemEditor = null; }],
-  [()=>showForm,              ()=>{ showForm = false; formPerson = null; if(formReturnTo === "picker"){ showPersonPicker = true; personSearch = ""; } else if(formReturnTo === "dotacion"){ showDotacion = true; } formReturnTo = null; }],
+  [()=>showForm,              ()=>{ commitFormDraft(); showForm = false; formPerson = null; if(formReturnTo === "picker"){ showPersonPicker = true; personSearch = ""; } else if(formReturnTo === "dotacion"){ showDotacion = true; } formReturnTo = null; }],
   [()=>showPersonPicker,      ()=>{ showPersonPicker = false; }],
   [()=>showExportModal,       ()=>{ showExportModal = false; }],
   [()=>showNotifs,            ()=>{ showNotifs = false; }],
@@ -1065,6 +1080,19 @@ const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que s
   [()=>showInventory,         ()=>{ showInventory = false; }],
   [()=>menuOpen,              ()=>{ menuOpen = false; }],
 ];
+/* ---- Borradores: se arman varias solicitudes (una por operador) y se envían todas juntas ---- */
+let drafts = {}, draftErrors = {}, sendingDrafts = false; // drafts: { personId: { selection } }
+function draftsKey(){ return "epp_drafts_" + (session?.user?.id || ""); }
+function loadDrafts(){ try{ drafts = JSON.parse(localStorage.getItem(draftsKey()) || "{}") || {}; }catch(e){ drafts = {}; } draftErrors = {}; }
+function saveDrafts(){ try{ localStorage.setItem(draftsKey(), JSON.stringify(drafts)); }catch(e){} }
+function draftIncomplete(d){ return Object.entries(d.selection||{}).some(([id,sel]) => { const it = inventory.find(i=>i.id===id); return !it || (it.options && !sel.option); }); }
+function commitFormDraft(){
+  if(!formPerson) return;
+  if(Object.keys(formSelection).length) drafts[formPerson.id] = { selection: JSON.parse(JSON.stringify(formSelection)) };
+  else delete drafts[formPerson.id];
+  delete draftErrors[formPerson.id];
+  saveDrafts();
+}
 let formReturnTo = null; // desde dónde se abrió el formulario: al volver atrás se regresa ahí
 let histDepth = 0, histIgnore = 0, histReady = false, lastRootBack = 0;
 function openLayerCount(){ return BACK_LAYERS.filter(l => l[0]()).length; }
@@ -1350,7 +1378,7 @@ function renderFormModal(){
             </div>` : ""}
         </div>`;
       }).join("")}
-      <button class="submit-btn" id="submit-form" style="background:${canSubmit?'#00A0AC':'#cbd5e1'}" ${canSubmit?'':'disabled'}>Enviar solicitud</button>
+      <button class="submit-btn" id="submit-form" style="background:${canSubmit?'#00A0AC':'#cbd5e1'}" ${canSubmit?'':'disabled'}>Guardar en la lista</button>
     </div>
   </div>`;
 }
@@ -1738,26 +1766,42 @@ function pickPerson(id){
 function renderPickerList(){
   const list = activePersonal().filter(p => matchPerson(p, personSearch));
   if(list.length === 0) return `<p style="color:#94a3b8;font-size:13px;text-align:center;padding:16px 0;">Sin resultados</p>`;
-  return list.map(p => `
-    <button class="menu-item" data-pick-person="${p.id}" style="border:1px solid #e2e8f0;border-radius:12px;margin-bottom:8px;">
-      <div style="text-align:left;">
-        <div style="font-weight:700;font-size:13px;color:#1e293b;">${p.nombre}</div>
-        <div style="font-size:11px;color:#94a3b8;">${p.cargo||""}${isGestor() ? ` · ${p.grupo}` : ""}</div>
-      </div>
-    </button>`).join("");
+  return list.map(p => {
+    const d = drafts[p.id], n = d ? Object.keys(d.selection).length : 0, err = draftErrors[p.id];
+    return `
+    <div style="display:flex;gap:6px;margin-bottom:8px;align-items:stretch;">
+      <button class="menu-item" data-pick-person="${p.id}" style="flex:1;border:1px solid ${err?'#E4572E':(d?'#00A0AC':'#e2e8f0')};background:${d?'#e6f7f8':'#fff'};border-radius:12px;margin-bottom:0;">
+        <div style="text-align:left;">
+          <div style="font-weight:700;font-size:13px;color:#1e293b;">${p.nombre}</div>
+          <div style="font-size:11px;color:#94a3b8;">${p.cargo||""}${isGestor() ? ` · ${p.grupo}` : ""}</div>
+          ${d ? `<div style="font-size:11px;font-weight:700;color:#00838F;">✓ ${n} ítem${n===1?"":"s"} en la lista${draftIncomplete(d) ? " · ⚠ falta talla" : ""}</div>` : ""}
+          ${err ? `<div style="font-size:11px;font-weight:700;color:#c0391a;">No se envió: ${err}</div>` : ""}
+        </div>
+      </button>
+      ${d ? `<button data-draft-discard="${p.id}" title="Quitar de la lista" style="border:none;background:#fdeae4;color:#c0391a;border-radius:12px;width:40px;font-size:15px;font-weight:700;cursor:pointer;">✕</button>` : ""}
+    </div>`;
+  }).join("");
 }
 function renderPersonPickerModal(){
+  const ids = Object.keys(drafts), ok = ids.filter(id => !draftIncomplete(drafts[id])).length, bad = ids.length - ok;
   return `
   <div class="overlay" id="picker-overlay">
     <div class="sheet">
       <div class="sheet-head"><h2>¿Para quién es el EPP?</h2><button class="icon-btn" id="picker-close">${ICONS.x}</button></div>
       <input type="text" id="picker-search" placeholder="Buscar por nombre o RUT" value="${escAttr(personSearch)}" />
       <div id="picker-list">${renderPickerList()}</div>
+      ${ids.length ? `<div style="position:sticky;bottom:0;background:#fff;padding:10px 0 2px;border-top:1px solid #f1f5f9;">
+        ${bad ? `<p style="font-size:11.5px;color:#b7791f;margin:0 0 6px;">${bad} solicitud${bad===1?"":"es"} con ⚠ falta talla: complétala${bad===1?"":"s"} para poder enviarla${bad===1?"":"s"}.</p>` : ""}
+        <button class="submit-btn" id="send-drafts" style="background:${ok&&!sendingDrafts?'#00A0AC':'#cbd5e1'}" ${ok&&!sendingDrafts?'':'disabled'}>${sendingDrafts ? "Enviando..." : `Enviar todas (${ok})`}</button>
+      </div>` : ""}
     </div>
   </div>`;
 }
 function attachPickerItems(){
   document.querySelectorAll("[data-pick-person]").forEach(el => el.addEventListener("click", () => pickPerson(el.dataset.pickPerson)));
+  document.querySelectorAll("[data-draft-discard]").forEach(el => el.addEventListener("click", () => {
+    delete drafts[el.dataset.draftDiscard]; delete draftErrors[el.dataset.draftDiscard]; saveDrafts(); render();
+  }));
 }
 
 /* ---- Panel de dotación ---- */
@@ -2053,8 +2097,9 @@ function attachAppEvents(){
   document.querySelectorAll("[data-pw-save]").forEach(el=>el.addEventListener("click", ()=>adminSetPassword(el.dataset.pwUser, el.dataset.pwSave)));
 
   // Dotación, selector de persona y solicitudes de dotación
-  document.getElementById("change-person-btn")?.addEventListener("click", ()=>{ showForm=false; formPerson=null; openPersonPicker(); });
+  document.getElementById("change-person-btn")?.addEventListener("click", ()=>{ commitFormDraft(); showForm=false; formPerson=null; openPersonPicker(); });
   document.getElementById("picker-close")?.addEventListener("click", closePersonPicker);
+  document.getElementById("send-drafts")?.addEventListener("click", sendAllDrafts);
   document.getElementById("picker-overlay")?.addEventListener("click", (e)=>{ if(e.target.id==="picker-overlay") closePersonPicker(); });
   document.getElementById("picker-search")?.addEventListener("input", e=>{
     personSearch = e.target.value;
