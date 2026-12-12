@@ -1026,7 +1026,8 @@ function exportExcel(workerFilter){
 }
 
 /* ================= RENDER ================= */
-function render(){
+function render(){ renderCore(); syncHistory(); }
+function renderCore(){
   const app = document.getElementById("app");
   const openSheet = document.querySelector(".sheet");
   const savedSheetScroll = openSheet ? openSheet.scrollTop : null;
@@ -1044,6 +1045,59 @@ function render(){
   }
   window.scrollTo(0, savedWindowScroll);
 }
+
+
+/* ===== Botón "atrás" del celular: cierra lo último que abriste; en la pantalla principal pide un segundo toque para salir ===== */
+const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que se cierra
+  [()=>!!rejectModal,         ()=>{ rejectModal = null; }],
+  [()=>!!restockModal,        ()=>{ restockModal = null; }],
+  [()=>!!itemEditor,          ()=>{ itemEditor = null; }],
+  [()=>showForm,              ()=>{ showForm = false; formPerson = null; }],
+  [()=>showPersonPicker,      ()=>{ showPersonPicker = false; }],
+  [()=>showExportModal,       ()=>{ showExportModal = false; }],
+  [()=>showNotifs,            ()=>{ showNotifs = false; }],
+  [()=>showChangePassword,    ()=>{ showChangePassword = false; }],
+  [()=>showPasswordRequests,  ()=>{ showPasswordRequests = false; }],
+  [()=>showUserManagement,    ()=>{ showUserManagement = false; editingUser = null; }],
+  [()=>showInventoryHistory,  ()=>{ showInventoryHistory = false; }],
+  [()=>showCambios,           ()=>{ showCambios = false; }],
+  [()=>showDotacion,          ()=>{ showDotacion = false; personForm = null; }],
+  [()=>showInventory,         ()=>{ showInventory = false; }],
+  [()=>menuOpen,              ()=>{ menuOpen = false; }],
+];
+let histDepth = 0, histIgnore = 0, histReady = false, lastRootBack = 0;
+function openLayerCount(){ return BACK_LAYERS.filter(l => l[0]()).length; }
+function showExitToast(){
+  let t = document.getElementById("exit-toast");
+  if(!t){
+    t = document.createElement("div"); t.id = "exit-toast";
+    t.style.cssText = "position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#1e293b;color:#fff;padding:10px 16px;border-radius:20px;font-size:13px;font-weight:600;z-index:9999;box-shadow:0 4px 14px rgba(0,0,0,.25);";
+    document.body.appendChild(t);
+  }
+  t.textContent = "Toca otra vez para salir";
+  clearTimeout(t._h); t._h = setTimeout(()=>t.remove(), 2000);
+}
+function syncHistory(){
+  if(!histReady){ // base + guarda: el primer "atrás" cae en la guarda y no saca al usuario de la app
+    histReady = true;
+    history.replaceState({ epp:"base" }, "");
+    history.pushState({ epp:"guard" }, "");
+  }
+  const n = openLayerCount();
+  while(histDepth < n){ history.pushState({ epp:"layer" }, ""); histDepth++; }
+  if(histDepth > n){ // se cerró con un botón de la pantalla: se quitan las entradas sobrantes
+    const k = histDepth - n; histDepth = n; histIgnore++; history.go(-k);
+  }
+}
+window.addEventListener("popstate", () => {
+  if(histIgnore > 0){ histIgnore--; return; }
+  const top = BACK_LAYERS.find(l => l[0]());
+  if(top){ histDepth = Math.max(0, histDepth - 1); top[1](); render(); return; }
+  const now = Date.now();
+  if(now - lastRootBack < 2000){ history.back(); return; } // segundo toque: sale
+  lastRootBack = now; showExitToast();
+  history.pushState({ epp:"guard" }, "");
+});
 
 function renderAuthShell(inner){
   return `<div class="auth-wrap"><div class="auth-card">
