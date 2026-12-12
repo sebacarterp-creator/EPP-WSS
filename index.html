@@ -130,11 +130,14 @@ const ICONS = {
 
 /* ================= STATE ================= */
 let session = null, profile = null;
-let view = "loading"; // loading | login | signup | forgot | app
+let view = "loading"; // loading | login | forgot | app
 let authError = "", authOk = "", authLoading = false;
-let signupData = { nombre:"", rut:"", centro_costo:"", cargo:"", grupo:"", email:"", password:"" };
-let loginData = { email:"", password:"" };
-let forgotEmail = "";
+let loginData = { usuario:"", password:"" };
+let forgotData = { username:"", rut:"" };
+let newUserForm = null;   // null = formulario cerrado (el administrador crea los usuarios)
+let userMgmtMsg = null;   // { type:"ok"|"err", text }
+let pwChange = {};        // contraseña nueva que escribe el administrador, por usuario/solicitud
+let pwOpenId = null;      // qué tarjeta tiene abierto el campo "cambiar contraseña"
 let newPasswordValue = "", newPasswordConfirm = "";
 let cargos = [], centrosCosto = [], empresaContrato = "";
 
@@ -268,43 +271,43 @@ async function loadProfile(){
   await loadAll();
 }
 
-async function doSignup(){
-  authError = ""; authOk = "";
-  if(!signupData.nombre.trim() || !signupData.rut.trim() || !signupData.centro_costo || !signupData.cargo || !signupData.grupo || !signupData.email.trim() || signupData.password.length < 6){
-    authError = "Completa todos los campos (contraseña mínimo 6 caracteres)."; render(); return;
+const DOMINIO_USUARIOS = "epp-wss.app"; // los usuarios se guardan como usuario@epp-wss.app (nunca se envían correos)
+function usernameToEmail(u){
+  u = (u||"").trim().toLowerCase();
+  return u.includes("@") ? u : `${u}@${DOMINIO_USUARIOS}`;
+}
+function escAttr(v){ return String(v ?? "").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
+
+async function callAdminFn(body){
+  const { data, error } = await sb.functions.invoke("admin-usuarios", { body });
+  if(error){
+    let msg = error.message;
+    try{ const j = await error.context.json(); if(j && j.error) msg = j.error; }catch(e){}
+    return { error: msg };
   }
-  authLoading = true; render();
-  const { error } = await sb.auth.signUp({
-    email: signupData.email.trim(), password: signupData.password,
-    options: { data: { nombre: signupData.nombre.trim(), rut: signupData.rut.trim(), centro_costo: signupData.centro_costo, cargo: signupData.cargo, grupo: signupData.grupo } }
-  });
-  authLoading = false;
-  if(error){ authError = traducirError(error.message); render(); return; }
-  await sb.auth.signOut(); // cierra la sesión automática que Supabase abre al registrar (email sin confirmación)
-  session = null; profile = null;
-  authOk = "Cuenta creada. Ya puedes iniciar sesión.";
-  view = "login";
-  render();
+  if(data && data.error) return { error: data.error };
+  return { data };
 }
 
 async function doLogin(){
   authError = "";
-  if(!loginData.email.trim() || !loginData.password){ authError = "Ingresa tu correo y contraseña."; render(); return; }
+  if(!loginData.usuario.trim() || !loginData.password){ authError = "Ingresa tu usuario y contraseña."; render(); return; }
   authLoading = true; render();
-  const { error } = await sb.auth.signInWithPassword({ email: loginData.email.trim(), password: loginData.password });
+  const { error } = await sb.auth.signInWithPassword({ email: usernameToEmail(loginData.usuario), password: loginData.password });
   authLoading = false;
   if(error){ authError = traducirError(error.message); render(); return; }
 }
 
 async function doForgot(){
   authError = ""; authOk = "";
-  if(!forgotEmail.trim()){ authError = "Ingresa tu correo."; render(); return; }
+  if(!forgotData.username.trim() || !forgotData.rut.trim()){ authError = "Ingresa tu usuario y tu RUT."; render(); return; }
   authLoading = true; render();
-  const { error } = await sb.from("password_reset_requests").insert({ email: forgotEmail.trim() });
+  const { data, error } = await sb.rpc("notificar_olvido_password", { p_username: forgotData.username.trim(), p_rut: forgotData.rut.trim() });
   authLoading = false;
   if(error){ authError = "No se pudo enviar el aviso: " + error.message; render(); return; }
+  if(!data){ authError = "El usuario y el RUT no coinciden con ninguna cuenta. Revisa los datos."; render(); return; }
   authOk = "Se notificó al administrador. Te va a contactar para darte una contraseña nueva.";
-  forgotEmail = "";
+  forgotData = { username:"", rut:"" };
   view = "login"; render();
 }
 
@@ -330,7 +333,7 @@ function togglePwVisibility(id, btn){
 
 function traducirError(msg){
   if(/already registered/i.test(msg)) return "Ese correo ya tiene una cuenta.";
-  if(/invalid login/i.test(msg)) return "Correo o contraseña incorrectos.";
+  if(/invalid login/i.test(msg)) return "Usuario o contraseña incorrectos.";
   if(/email not confirmed/i.test(msg)) return "Debes confirmar tu correo antes de iniciar sesión.";
   return msg;
 }
@@ -585,6 +588,38 @@ async function markRequestAtendido(id){
   await sb.from("password_reset_requests").update({ atendido:true, atendido_at: new Date().toISOString() }).eq("id", id);
   const { data } = await sb.from("password_reset_requests").select("*").order("atendido").order("created_at", { ascending:false });
   passwordRequests = data || [];
+  render();
+}
+
+async function loadPasswordRequests(){
+  const { data } = await sb.from("password_reset_requests").select("*").order("atendido").order("created_at", { ascending:false });
+  passwordRequests = data || [];
+}
+async function adminSetPassword(userId, key){
+  const pw = pwChange[key] || "";
+  if(pw.length < 6){ alert("La contraseña debe tener mínimo 6 caracteres."); return; }
+  const r = await callAdminFn({ action:"set_password", user_id:userId, password:pw });
+  if(r.error){ alert("No se pudo cambiar la contraseña: " + r.error); return; }
+  pwChange[key] = ""; pwOpenId = null;
+  await loadPasswordRequests();
+  alert("Contraseña actualizada. Comunícasela a la persona.");
+  render();
+}
+function openNewUserForm(){
+  newUserForm = { username:"", password:"", nombre:"", rut:"", cargo:"", centro_costo:"", grupo:"", rol:"trabajador" };
+  userMgmtMsg = null; render();
+}
+async function createUser(){
+  const f = newUserForm;
+  if(!f.username.trim() || !f.password || !f.nombre.trim() || !f.rut.trim()){
+    userMgmtMsg = { type:"err", text:"Completa usuario, contraseña, nombre completo y RUT." }; render(); return;
+  }
+  const r = await callAdminFn({ action:"create_user", ...f, username:f.username.trim() });
+  if(r.error){ userMgmtMsg = { type:"err", text:r.error }; render(); return; }
+  userMgmtMsg = { type:"ok", text:`Usuario "${f.username.trim().toLowerCase()}" creado. Entrégale su usuario y su contraseña.` };
+  newUserForm = null;
+  const { data } = await sb.from("profiles").select("*").order("nombre");
+  usersList = data || [];
   render();
 }
 
@@ -1003,7 +1038,6 @@ function render(){
 
   if(view === "loading"){ app.innerHTML = `<div class="loading-screen">Cargando…</div>`; return; }
   if(view === "login"){ app.innerHTML = renderAuthShell(renderLoginForm()); attachAuthEvents(); return; }
-  if(view === "signup"){ app.innerHTML = renderAuthShell(renderSignupForm()); attachAuthEvents(); return; }
   if(view === "forgot"){ app.innerHTML = renderAuthShell(renderForgotForm()); attachAuthEvents(); return; }
   if(view === "reset_password"){ app.innerHTML = renderAuthShell(renderResetPasswordForm()); attachAuthEvents(); return; }
   renderMainApp();
@@ -1024,61 +1058,25 @@ function renderAuthShell(inner){
 
 function renderLoginForm(){
   return `
-  <div class="auth-tabs">
-    <button class="active" data-authtab="login">Iniciar sesión</button>
-    <button data-authtab="signup">Crear cuenta</button>
-  </div>
   ${authError?`<div class="auth-error">${authError}</div>`:""}
   ${authOk?`<div class="auth-ok">${authOk}</div>`:""}
-  <label>Correo electrónico</label>
-  <input type="email" id="login-email" placeholder="tú@correo.com" value="${loginData.email}" />
+  <label>Usuario</label>
+  <input type="text" id="login-usuario" placeholder="tu usuario" autocapitalize="none" autocomplete="username" value="${escAttr(loginData.usuario)}" />
   <label>Contraseña</label>
-  <div class="pw-wrap"><input type="password" id="login-password" placeholder="••••••••" value="${loginData.password}" /><button type="button" class="pw-toggle" onclick="togglePwVisibility('login-password', this)">👁</button></div>
+  <div class="pw-wrap"><input type="password" id="login-password" placeholder="••••••••" autocomplete="current-password" value="${escAttr(loginData.password)}" /><button type="button" class="pw-toggle" onclick="togglePwVisibility('login-password', this)">👁</button></div>
   <button class="submit-btn" id="login-submit" style="background:#00A0AC;">${authLoading?'<span class="spinner"></span>':'Iniciar sesión'}</button>
   <button class="link-btn" id="go-forgot">¿Olvidaste tu contraseña?</button>
-  `;
-}
-function renderSignupForm(){
-  return `
-  <div class="auth-tabs">
-    <button data-authtab="login">Iniciar sesión</button>
-    <button class="active" data-authtab="signup">Crear cuenta</button>
-  </div>
-  ${authError?`<div class="auth-error">${authError}</div>`:""}
-  <label>Nombre completo</label>
-  <input type="text" id="su-nombre" value="${signupData.nombre}" />
-  <label>RUT</label>
-  <input type="text" id="su-rut" placeholder="12.345.678-9" value="${signupData.rut}" />
-  <label>Centro de costo</label>
-  <select id="su-centro-costo" style="width:100%;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px;font-family:inherit;">
-    <option value="" ${!signupData.centro_costo?'selected':''} disabled>Selecciona centro de costo</option>
-    ${centrosCosto.map(c=>`<option value="${c.nombre}" ${signupData.centro_costo===c.nombre?'selected':''}>${c.nombre}</option>`).join("")}
-  </select>
-  <label>Cargo</label>
-  <select id="su-cargo" style="width:100%;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px;font-family:inherit;">
-    <option value="" ${!signupData.cargo?'selected':''} disabled>Selecciona tu cargo</option>
-    ${cargos.map(c=>`<option value="${c.nombre}" ${signupData.cargo===c.nombre?'selected':''}>${c.nombre}</option>`).join("")}
-  </select>
-  <label>Grupo</label>
-  <select id="su-grupo" style="width:100%;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:${signupData.grupo?'4px':'12px'};font-family:inherit;">
-    <option value="" ${!signupData.grupo?'selected':''} disabled>Selecciona tu grupo</option>
-    ${GRUPOS.map(g=>`<option value="${g}" ${signupData.grupo===g?'selected':''}>${g}</option>`).join("")}
-  </select>
-  ${signupData.grupo ? `<p style="font-size:11.5px;color:#00838F;margin:0 0 12px;">Tu coordinador: <b>${GRUPO_COORDINADOR[signupData.grupo]}</b></p>` : ""}
-  <label>Correo electrónico</label>
-  <input type="email" id="su-email" value="${signupData.email}" />
-  <label>Contraseña</label>
-  <div class="pw-wrap"><input type="password" id="su-password" placeholder="Mínimo 6 caracteres" value="${signupData.password}" /><button type="button" class="pw-toggle" onclick="togglePwVisibility('su-password', this)">👁</button></div>
-  <button class="submit-btn" id="signup-submit" style="background:#00A0AC;">${authLoading?'<span class="spinner"></span>':'Crear cuenta'}</button>
   `;
 }
 function renderForgotForm(){
   return `
   ${authError?`<div class="auth-error">${authError}</div>`:""}
   ${authOk?`<div class="auth-ok">${authOk}</div>`:""}
-  <p style="font-size:12px;color:#64748b;margin:-4px 0 14px;">Escribe tu correo y le avisamos al administrador para que te asigne una contraseña nueva.</p>
-  <label>Correo con el que te registraste</label>
-  <input type="email" id="forgot-email" value="${forgotEmail}" />
+  <p style="font-size:12px;color:#64748b;margin:-4px 0 14px;">Escribe tu usuario y tu RUT. Le avisamos al administrador para que te asigne una contraseña nueva.</p>
+  <label>Usuario</label>
+  <input type="text" id="forgot-username" placeholder="tu usuario" autocapitalize="none" value="${escAttr(forgotData.username)}" />
+  <label>RUT</label>
+  <input type="text" id="forgot-rut" placeholder="12.345.678-9" value="${escAttr(forgotData.rut)}" />
   <button class="submit-btn" id="forgot-submit" style="background:#00A0AC;">${authLoading?'<span class="spinner"></span>':'Notificar al administrador'}</button>
   <button class="link-btn" id="back-login">Volver a iniciar sesión</button>
   `;
@@ -1097,27 +1095,18 @@ function renderResetPasswordForm(){
 }
 
 function attachAuthEvents(){
-  document.querySelectorAll("[data-authtab]").forEach(el=>el.addEventListener("click", ()=>{ view = el.dataset.authtab; authError=""; authOk=""; render(); }));
   document.getElementById("go-forgot")?.addEventListener("click", ()=>{ view="forgot"; authError=""; authOk=""; render(); });
   document.getElementById("back-login")?.addEventListener("click", ()=>{ view="login"; authError=""; authOk=""; render(); });
 
-  const le = document.getElementById("login-email"), lp = document.getElementById("login-password");
-  if(le) le.addEventListener("input", e=>loginData.email=e.target.value);
+  const lu = document.getElementById("login-usuario"), lp = document.getElementById("login-password");
+  if(lu) lu.addEventListener("input", e=>loginData.usuario=e.target.value);
   if(lp) lp.addEventListener("input", e=>loginData.password=e.target.value);
   document.getElementById("login-submit")?.addEventListener("click", doLogin);
+  [lu, lp].forEach(el=> el && el.addEventListener("keydown", e=>{ if(e.key==="Enter") doLogin(); }));
 
-  const map = { "su-nombre":"nombre","su-rut":"rut","su-email":"email","su-password":"password" };
-  Object.entries(map).forEach(([elId,key])=>{
-    const el = document.getElementById(elId);
-    if(el) el.addEventListener("input", e=>signupData[key]=e.target.value);
-  });
-  document.getElementById("su-centro-costo")?.addEventListener("change", e=>signupData.centro_costo=e.target.value);
-  document.getElementById("su-cargo")?.addEventListener("change", e=>signupData.cargo=e.target.value);
-  document.getElementById("su-grupo")?.addEventListener("change", e=>{ signupData.grupo=e.target.value; render(); });
-  document.getElementById("signup-submit")?.addEventListener("click", doSignup);
-
-  const fe = document.getElementById("forgot-email");
-  if(fe) fe.addEventListener("input", e=>forgotEmail=e.target.value);
+  const fu = document.getElementById("forgot-username"), fr = document.getElementById("forgot-rut");
+  if(fu) fu.addEventListener("input", e=>forgotData.username=e.target.value);
+  if(fr) fr.addEventListener("input", e=>forgotData.rut=e.target.value);
   document.getElementById("forgot-submit")?.addEventListener("click", doForgot);
 
   const np1 = document.getElementById("newpass-1"), np2 = document.getElementById("newpass-2");
@@ -1430,9 +1419,23 @@ function renderChangePasswordModal(){
   </div>`;
 }
 
+function renderPwChangeBox(key, userId){
+  if(pwOpenId !== key){
+    return `<button data-toggle-pw="${key}" style="background:#00A0AC;color:#fff;border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Cambiar contraseña</button>`;
+  }
+  return `
+    <label>Nueva contraseña</label>
+    <div style="display:flex;gap:8px;">
+      <input type="text" data-pw-input="${key}" placeholder="Mínimo 6 caracteres" value="${escAttr(pwChange[key]||"")}" style="flex:1;margin-bottom:0;" />
+      <button data-pw-save="${key}" data-pw-user="${userId}" style="background:#00A0AC;color:#fff;border:none;border-radius:10px;padding:0 14px;font-weight:700;font-size:12px;cursor:pointer;">Guardar</button>
+    </div>
+    <button data-toggle-pw="${key}" style="background:none;border:none;color:#64748b;font-size:11px;font-weight:700;cursor:pointer;margin-top:6px;">Cancelar</button>`;
+}
+
 function renderPasswordRequestsModal(){
   const pendientes = passwordRequests.filter(r => !r.atendido);
   const atendidas = passwordRequests.filter(r => r.atendido);
+  const quien = r => r.worker_name || r.email || "—";
   return `
   <div class="overlay" id="pwreq-overlay">
     <div class="sheet">
@@ -1441,20 +1444,52 @@ function renderPasswordRequestsModal(){
       ${pendientes.length>0 ? `<label>Pendientes</label>` : ""}
       ${pendientes.map(r => `
         <div class="card" style="margin-bottom:8px;">
-          <div style="font-weight:700;font-size:13px;color:#1e293b;">${r.email}</div>
+          <div style="font-weight:700;font-size:13px;color:#1e293b;">${quien(r)}</div>
+          <div style="font-size:12px;color:#475569;">${r.username ? `Usuario: <b>${r.username}</b>` : ""}${r.rut ? ` · RUT ${r.rut}` : ""}</div>
           <div class="date" style="margin-bottom:8px;">${new Date(r.created_at).toLocaleString('es-CL')}</div>
-          <button data-atender-req="${r.id}" style="background:#00A0AC;color:#fff;border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Marcar como atendida</button>
+          ${r.worker_id ? renderPwChangeBox("r:"+r.id, r.worker_id) : ""}
+          <button data-atender-req="${r.id}" style="background:#f1f5f9;color:#334155;border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;margin-left:${r.worker_id && pwOpenId!=="r:"+r.id ? '6px':'0'};margin-top:${pwOpenId==="r:"+r.id ? '6px':'0'};">Marcar como atendida</button>
         </div>
       `).join("")}
       ${atendidas.length>0 ? `<label style="margin-top:10px;">Atendidas</label>` : ""}
       ${atendidas.map(r => `
         <div class="card" style="margin-bottom:8px;opacity:.6;">
-          <div style="font-weight:700;font-size:13px;color:#1e293b;">${r.email}</div>
+          <div style="font-weight:700;font-size:13px;color:#1e293b;">${quien(r)}${r.username ? ` (${r.username})` : ""}</div>
           <div class="date">Pedida: ${new Date(r.created_at).toLocaleString('es-CL')}</div>
           <div class="date">Atendida: ${r.atendido_at ? new Date(r.atendido_at).toLocaleString('es-CL') : ''}</div>
         </div>
       `).join("")}
-      <p style="font-size:11px;color:#94a3b8;margin-top:14px;">Para cambiarle la contraseña: Supabase → Authentication → Users → busca el correo → editar contraseña.</p>
+      <p style="font-size:11px;color:#94a3b8;margin-top:14px;">Verifica que el usuario y el RUT correspondan a la persona antes de cambiarle la contraseña. Al guardar, la solicitud queda atendida.</p>
+    </div>
+  </div>`;
+}
+
+function renderNewUserForm(){
+  const f = newUserForm;
+  const selStyle = 'width:100%;border:1px solid #e2e8f0;border-radius:10px;padding:8px;font-size:13px;margin-bottom:8px;';
+  const opt = (arr, val, vacio) => `<option value="">${vacio}</option>` + arr.map(x=>`<option value="${escAttr(x)}" ${val===x?'selected':''}>${x}</option>`).join("");
+  return `
+  <div class="card" style="margin-bottom:12px;border:1px solid #00A0AC;">
+    <div style="font-weight:700;font-size:13px;color:#1e293b;margin-bottom:8px;">Nuevo usuario</div>
+    <label>Nombre de usuario</label>
+    <input type="text" data-nu-field="username" placeholder="ej: jperez" autocapitalize="none" value="${escAttr(f.username)}" />
+    <label>Contraseña</label>
+    <input type="text" data-nu-field="password" placeholder="Mínimo 6 caracteres" value="${escAttr(f.password)}" />
+    <label>Nombre completo</label>
+    <input type="text" data-nu-field="nombre" value="${escAttr(f.nombre)}" />
+    <label>RUT</label>
+    <input type="text" data-nu-field="rut" placeholder="12.345.678-9" value="${escAttr(f.rut)}" />
+    <label>Cargo</label>
+    <select data-nu-field="cargo" style="${selStyle}">${opt(cargos.map(c=>c.nombre), f.cargo, "— sin cargo —")}</select>
+    <label>Centro de costo</label>
+    <select data-nu-field="centro_costo" style="${selStyle}">${opt(centrosCosto.map(c=>c.nombre), f.centro_costo, "— sin centro de costo —")}</select>
+    <label>Grupo</label>
+    <select data-nu-field="grupo" style="${selStyle}">${opt(GRUPOS, f.grupo, "— sin grupo —")}</select>
+    <label>Rol</label>
+    <select data-nu-field="rol" style="${selStyle}">${["trabajador","supervisor","administrador"].map(r=>`<option value="${r}" ${f.rol===r?'selected':''}>${r}</option>`).join("")}</select>
+    <div style="display:flex;gap:8px;margin-top:4px;">
+      <button id="create-user-btn" style="flex:1;background:#00A0AC;color:#fff;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">Crear usuario</button>
+      <button id="cancel-new-user-btn" style="flex:1;background:#f1f5f9;color:#334155;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">Cancelar</button>
     </div>
   </div>`;
 }
@@ -1464,11 +1499,14 @@ function renderUserManagementModal(){
   <div class="overlay" id="usermgmt-overlay">
     <div class="sheet">
       <div class="sheet-head"><h2 style="display:flex;align-items:center;gap:8px;">${ICONS.user} Gestionar usuarios</h2><button class="icon-btn" id="usermgmt-close">${ICONS.x}</button></div>
+      ${userMgmtMsg ? `<div class="${userMgmtMsg.type==='ok'?'auth-ok':'auth-error'}">${userMgmtMsg.text}</div>` : ""}
+      ${newUserForm ? renderNewUserForm() : `<button class="menu-item" id="open-new-user" style="border:1px dashed #00A0AC;border-radius:10px;margin-bottom:12px;color:#00838F;">+ Crear usuario</button>`}
       ${usersList.map(u => {
         const editing = editingUser && editingUser.id === u.id;
         return `
         <div class="card" style="margin-bottom:8px;">
           <div style="font-weight:700;font-size:13px;color:#1e293b;">${u.nombre}</div>
+          <div style="font-size:11px;color:#94a3b8;">Usuario: ${u.username || '(entra con su correo)'}</div>
           <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">RUT ${u.rut||'—'}</div>
           ${editing ? `
             <label>Rol</label>
@@ -1499,7 +1537,8 @@ function renderUserManagementModal(){
             <div style="font-size:12px;color:#475569;">Cargo: ${u.cargo || '—'}</div>
             <div style="font-size:12px;color:#475569;">Centro de costo: ${u.centro_costo || '—'}</div>
             <div style="font-size:12px;color:#475569;margin-bottom:8px;">Grupo: ${u.grupo || '—'}</div>
-            <button data-start-edit-user="${u.id}" style="border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;color:#334155;cursor:pointer;">Editar</button>
+            <button data-start-edit-user="${u.id}" style="border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;color:#334155;cursor:pointer;margin-bottom:8px;">Editar</button>
+            <div>${renderPwChangeBox("u:"+u.id, u.id)}</div>
           `}
         </div>`;
       }).join("")}
@@ -1702,6 +1741,18 @@ function attachAppEvents(){
   document.getElementById("toggle-add-cc")?.addEventListener("click", ()=>{ showAddCentroCosto=!showAddCentroCosto; render(); });
   document.getElementById("new-cc-input")?.addEventListener("input", e=>newCentroCostoName=e.target.value);
   document.getElementById("save-cc-btn")?.addEventListener("click", addCentroCosto);
+
+  // Crear usuario y cambiar contraseñas (administrador)
+  document.getElementById("open-new-user")?.addEventListener("click", openNewUserForm);
+  document.getElementById("cancel-new-user-btn")?.addEventListener("click", ()=>{ newUserForm=null; userMgmtMsg=null; render(); });
+  document.getElementById("create-user-btn")?.addEventListener("click", createUser);
+  document.querySelectorAll("[data-nu-field]").forEach(el=>{
+    const evt = el.tagName === "SELECT" ? "change" : "input";
+    el.addEventListener(evt, e=>{ newUserForm[el.dataset.nuField] = e.target.value; });
+  });
+  document.querySelectorAll("[data-toggle-pw]").forEach(el=>el.addEventListener("click", ()=>{ pwOpenId = (pwOpenId===el.dataset.togglePw) ? null : el.dataset.togglePw; render(); }));
+  document.querySelectorAll("[data-pw-input]").forEach(el=>el.addEventListener("input", e=>{ pwChange[el.dataset.pwInput] = e.target.value; }));
+  document.querySelectorAll("[data-pw-save]").forEach(el=>el.addEventListener("click", ()=>adminSetPassword(el.dataset.pwUser, el.dataset.pwSave)));
 }
 
 /* ================= INIT ================= */
