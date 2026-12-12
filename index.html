@@ -207,7 +207,7 @@ function qtyWithUnit(qty, unit){
 function movementLabel(m){
   const before = m.qty_before ?? 0, after = m.qty_after ?? 0;
   const delta = after - before;
-  const tipo = m.change_type==='ajuste' ? 'Ajuste manual' : m.change_type==='carga' ? 'Carga de stock' : 'Edición de artículo';
+  const tipo = m.change_type==='entrega' ? 'Entrega' : m.change_type==='ajuste' ? 'Ajuste manual' : m.change_type==='carga' ? 'Carga de stock' : 'Edición de artículo';
   let detalle;
   if(delta > 0) detalle = `Se agregaron ${delta} (quedando en stock ${after})`;
   else if(delta < 0) detalle = `Se quitaron ${Math.abs(delta)} (quedando en stock ${after})`;
@@ -879,25 +879,10 @@ function buildRechazoPDF(rep){
 }
 
 async function generarCertificado(sol){
-  if(!confirm("¿Confirmas la entrega? Se generará el registro con folio único y la solicitud pasará a Finalizadas.")) return;
-  const { data: folio, error: folioErr } = await sb.rpc("get_next_folio");
-  if(folioErr){ alert("No se pudo generar el folio: " + folioErr.message); return; }
-  const { data: workerProfile } = await sb.from("personal").select("rut,cargo,centro_costo").eq("id", sol.personal_id).single();
-  const itemsAut = (sol.solicitud_items||[]).filter(it => it.status === "autorizado" && itemCat(inventory.find(i=>i.id===it.item_id) || {}) !== "insumo").map(it => ({
-    name: itemName(it.item_id), qty: it.qty, option: it.option_value || null,
-    unit: inventory.find(i=>i.id===it.item_id)?.unit || "unidad",
-  }));
-  const payload = {
-    folio, solicitud_id: sol.id, solicitud_fecha: sol.created_at, worker_id: sol.worker_id || null, personal_id: sol.personal_id || null,
-    worker_name: sol.worker_name, worker_rut: workerProfile?.rut || "",
-    worker_cargo: workerProfile?.cargo || "", worker_centro_costo: workerProfile?.centro_costo || sol.department,
-    contrato: empresaContrato, entrega_nombre: profile.nombre, entrega_cargo: profile.cargo || "",
-    recibe_nombre: sol.worker_name, items_json: itemsAut,
-  };
-  const { data: cert, error } = await sb.from("certificados").insert(payload).select().single();
-  if(error){ alert("Error al generar el registro: " + error.message); return; }
-  await sb.from("solicitudes").update({ status: "finalizadas" }).eq("id", sol.id);
-  await loadSolicitudes(); render();
+  if(!confirm("¿Confirmas la entrega? Se generará el registro con folio único, se descontará el stock y la solicitud pasará a Finalizadas.")) return;
+  const { data: cert, error } = await sb.rpc("marcar_entregada", { p_solicitud_id: sol.id });
+  if(error){ alert("No se pudo marcar como entregada: " + error.message); return; }
+  await Promise.all([loadSolicitudes(), loadInventory()]); render();
   buildCertificadoPDF(cert);
 }
 
@@ -1210,7 +1195,7 @@ function renderMainApp(){
               }).join("")}
             `}
           </ul>
-          ${isGestor() && tab !== "no_realizados" && s.status==="autorizadas" ? `
+          ${(isGestor() || isCoordinador()) && tab !== "no_realizados" && s.status==="autorizadas" ? `
             <button style="background:${STATUS.finalizadas.hex};color:#fff;border:none;font-weight:700;font-size:12px;padding:8px;border-radius:10px;width:100%;cursor:pointer;margin-top:8px;" data-generar-cert="${s.id}">Marcar como entregado (genera registro)</button>` : ""}
           ${tab !== "no_realizados" && s.status==="finalizadas" ? `
             <button style="background:#f1f5f9;color:#334155;border:none;font-weight:700;font-size:12px;padding:8px;border-radius:10px;width:100%;cursor:pointer;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:6px;" data-ver-cert="${s.id}">${ICONS.download} Ver registro (PDF)</button>` : ""}
