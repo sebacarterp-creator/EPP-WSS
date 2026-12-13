@@ -1413,7 +1413,14 @@ const MI = {
   chev:_i('<path d="M9 6l6 6-6 6"/>', 18), back:_i('<path d="M15 6l-6 6 6 6"/>', 22, 2.4), x:_i('<path d="M6 6l12 12M18 6L6 18"/>', 22, 2.4),
   check:_i('<path d="M5 12l5 5 9-10"/>', 22, 2.6),
 };
-function initialsOf(n){ const p = String(n||"").trim().split(/\s+/).filter(Boolean); return ((p[0]||"?")[0] + (p.length>1 ? p[p.length-1][0] : "")).toUpperCase(); }
+// Iniciales = primer nombre + primer apellido (en Chile: nombres, apellido paterno, apellido materno)
+function initialsOf(n){
+  const p = String(n||"").trim().split(/\s+/).filter(Boolean);
+  if(p.length === 0) return "?";
+  if(p.length === 1) return p[0][0].toUpperCase();
+  const apellido = p.length >= 3 ? p[p.length-2] : p[p.length-1];
+  return (p[0][0] + apellido[0]).toUpperCase();
+}
 function renderHero(counts, unreadCount){
   const total = solicitudes.length, done = counts.finalizadas || 0;
   const pct = total ? Math.round(done/total*100) : 0, dash = (276.46*pct/100).toFixed(1);
