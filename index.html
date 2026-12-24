@@ -942,8 +942,7 @@ async function confirmReject(){
       stock_al_momento: invItem?.stock ?? null, motivo,
       rechazado_por_nombre: profile.nombre, rechazado_por_cargo: profile.cargo||"",
     };
-    const { data: reporte, error } = await sb.from("reportes_rechazo").insert(payload).select().single();
-    if(!error) buildRechazoPDF(reporte);
+    const { error } = await sb.from("reportes_rechazo").insert(payload).select().single();
   }
 
   await recomputeSolicitudStatus(solicitudId);
@@ -1104,8 +1103,7 @@ async function generarCertificado(sol){
   if(!confirm("¿Confirmas la entrega? Se generará el registro con folio único, se descontará el stock y la solicitud pasará a Finalizadas.")) return;
   const { data: cert, error } = await sb.rpc("marcar_entregada", { p_solicitud_id: sol.id });
   if(error){ alert("No se pudo marcar como entregada: " + error.message); return; }
-  await Promise.all([loadSolicitudes(), loadInventory()]); render();
-  buildCertificadoPDF(cert);
+  await Promise.all([loadSolicitudes(), loadInventory()]); render(); // el registro se descarga a pedido desde la solicitud finalizada
 }
 
 async function verCertificado(solicitudId){
