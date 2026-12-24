@@ -174,6 +174,10 @@
   .mi-badge{background:var(--coral);color:#2A0E06;font-size:12px;font-weight:700;border-radius:999px;min-width:22px;height:22px;display:flex;align-items:center;justify-content:center;padding:0 6px;}
   .mi-ch{display:flex;color:var(--muted);}
   .menu-logout{margin-top:8px;border:0;border-radius:14px;background:var(--soft);color:var(--softt);font-size:15px;font-weight:700;min-height:50px;cursor:pointer;font-family:inherit;}
+.fecha-bar{display:flex;align-items:center;gap:10px;margin:2px 16px 8px;font-size:13px;font-weight:600;color:#475569;}
+.fecha-bar select{flex:1;min-width:0;border:1.5px solid #E4DDD5;background:#fff;border-radius:12px;padding:9px 10px;font-size:14px;font-weight:600;color:#00525B;font-family:inherit;}
+.fecha-note{margin:0 16px 8px;font-size:12px;color:#64748b;}
+.fecha-note a{color:#006B75;font-weight:700;}
 </style>
 </head>
 <body>
@@ -230,6 +234,9 @@ let newPasswordValue = "", newPasswordConfirm = "";
 let cargos = [], centrosCosto = [], empresaContrato = "";
 
 let tab = "espera";
+let verFecha = "ultima"; // "ultima" | "todo" | "YYYY-MM-DD"
+function fechaKey(s){ return new Date(s.created_at).toLocaleDateString("en-CA",{timeZone:"America/Santiago"}); }
+function fechaLabel(k){ const [y,m,d]=k.split("-"); return d+"-"+m+"-"+y; }
 let solicitudes = [], inventory = [], notifications = [];
 let itemSizes = {}; // { itemId: { optionValue: stock } }
 let lastUpdate = "";
@@ -1470,9 +1477,21 @@ function renderMainApp(){
     counts[s.status] = (counts[s.status]||0)+1;
     if(tieneRechazado(s)) counts.no_realizados = (counts.no_realizados||0)+1;
   });
-  const filtered = tab === "no_realizados"
+  const fechaCount = {};
+  solicitudes.forEach(s => { const k = fechaKey(s); fechaCount[k] = (fechaCount[k]||0)+1; });
+  const fechas = Object.keys(fechaCount).sort().reverse();
+  const ultimaFecha = fechas[0] || "";
+  if(verFecha !== "ultima" && verFecha !== "todo" && !fechaCount[verFecha]) verFecha = "ultima";
+  const pasaFecha = s => {
+    if(verFecha === "todo") return true;
+    if(verFecha === "ultima") return (tab === "espera" || tab === "autorizadas") ? true : fechaKey(s) === ultimaFecha;
+    return fechaKey(s) === verFecha;
+  };
+  const baseList = tab === "no_realizados"
     ? solicitudes.filter(tieneRechazado)
     : solicitudes.filter(s => s.status === tab);
+  const filtered = baseList.filter(pasaFecha);
+  const ocultas = baseList.length - filtered.length;
   const unreadCount = notifications.filter(n=>!n.read).length;
 
   app.innerHTML = `
@@ -1481,6 +1500,16 @@ function renderMainApp(){
     <div class="chips" id="chips">
       ${visibleTabs.map(key => `<button class="chip ${tab===key?'on':''}" data-tab="${key}">${STATUS[key].label}${counts[key]>0?` <b>${counts[key]}</b>`:''}</button>`).join("")}
     </div>
+
+    ${fechas.length ? `<div class="fecha-bar">
+      <span>Ver</span>
+      <select id="fecha-sel">
+        <option value="ultima" ${verFecha==="ultima"?"selected":""}>Última entrega${ultimaFecha?` · ${fechaLabel(ultimaFecha)}`:""}</option>
+        ${fechas.map(k=>`<option value="${k}" ${verFecha===k?"selected":""}>${fechaLabel(k)} (${fechaCount[k]})</option>`).join("")}
+        <option value="todo" ${verFecha==="todo"?"selected":""}>Ver todo</option>
+      </select>
+    </div>
+    ${ocultas>0 ? `<div class="fecha-note">${ocultas} solicitud${ocultas===1?"":"es"} más antigua${ocultas===1?"":"s"} oculta${ocultas===1?"":"s"} · <a href="#" id="fecha-todo">ver todo</a></div>` : ""}` : ""}
 
     <main id="lista">
       ${filtered.length===0 ? `
@@ -2279,6 +2308,8 @@ function attachAppEvents(){
   document.querySelectorAll("[data-motivo-select]").forEach(el=>el.addEventListener("change", e=>{ formSelection[el.dataset.motivoSelect].motivo = e.target.value; render(); }));
   document.querySelectorAll("[data-motivo-otro]").forEach(el=>el.addEventListener("input", e=>{ formSelection[el.dataset.motivoOtro].motivoOtro = e.target.value; }));
 
+  document.getElementById("fecha-sel")?.addEventListener("change", e=>{ verFecha = e.target.value; render(); });
+  document.getElementById("fecha-todo")?.addEventListener("click", e=>{ e.preventDefault(); verFecha = "todo"; render(); });
   document.querySelectorAll("[data-tab]").forEach(el=>el.addEventListener("click", ()=>setTab(el.dataset.tab)));
   document.querySelectorAll("[data-item-action]").forEach(el=>el.addEventListener("click", ()=>updateItemStatus(el.dataset.solId, el.dataset.itemId, el.dataset.itemAction)));
   document.querySelectorAll("[data-open-reject]").forEach(el=>el.addEventListener("click", ()=>openRejectModal(el.dataset.openRejectSol, el.dataset.openReject)));
