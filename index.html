@@ -313,6 +313,9 @@ function rolLabel(r){ return ROL_LABEL[r] || r || ""; }
 function isAdmin(){ return !!profile && profile.rol === "administrador"; }
 function isBodega(){ return !!profile && profile.rol === "bodega"; }
 function isCoordinador(){ return !!profile && profile.rol === "supervisor"; }
+function isLider(){ return !!profile && profile.rol === "supervisor" && !!profile.lider; } // Químico Líder: como coordinador, pero sin alta/baja de personas
+function rolShown(){ return isLider() ? "Químico Líder" : rolLabel(profile?.rol); }
+let lideresGrupo = {}; // personal_id -> activo (cuenta de Químico Líder)
 function isGestor(){ return isAdmin() || isBodega(); }          // aprueba, rechaza, entrega e inventario
 function isSupervisor(){ return isGestor() || isCoordinador(); } // personal de gestión: ve stock, todas las pestañas y puede ingresar solicitudes
 
@@ -1439,7 +1442,7 @@ function renderHero(counts, unreadCount){
     <svg class="hero-deco" width="240" height="240" viewBox="0 0 120 120" fill="none" stroke="#00525B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 72a46 46 0 0 1 92 0z"/><path d="M6 72h108M60 26v46M38 34c-6 8-9 22-9 38M82 34c6 8 9 22 9 38"/></svg>
     <div class="hero-circ"></div>
     <div class="hero-top">
-      <div class="grow"><div class="hero-sub">${rolLabel(profile?.rol)}${profile?.grupo ? " · " + profile.grupo : ""}</div><div class="hero-title">Hola, ${first}</div></div>
+      <div class="grow"><div class="hero-sub">${rolShown()}${profile?.grupo ? " · " + profile.grupo : ""}</div><div class="hero-title">Hola, ${first}</div></div>
       ${isSupervisor() ? `<button class="hero-btn" id="export-btn" title="Exportar Excel" aria-label="Exportar Excel">${_i('<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', 22)}</button>` : ""}
       <button class="hero-btn" id="notif-btn" aria-label="Notificaciones">${_i('<path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0"/>', 22)}${unreadCount>0?`<span class="dot"></span>`:""}</button>
     </div>
@@ -1617,7 +1620,7 @@ function renderSideMenu(){
         <button class="hero-btn" id="menu-close" aria-label="Volver">${MI.back}</button>
         <div class="grow">
           <div class="nm">${profile?.nombre || ""}</div>
-          <div class="sb">${rolLabel(profile?.rol)}${profile?.cargo ? " · " + profile.cargo : ""}${profile?.centro_costo ? " · " + profile.centro_costo : ""}</div>
+          <div class="sb">${rolShown()}${profile?.cargo ? " · " + profile.cargo : ""}${profile?.centro_costo ? " · " + profile.centro_costo : ""}</div>
           ${profile?.grupo ? `<div class="sb">${profile.grupo} · Coordinador: ${GRUPO_COORDINADOR[profile.grupo]||'—'}</div>` : ""}
         </div>
       </div>
@@ -2033,6 +2036,12 @@ async function loadPersonal(){
   const { data } = await sb.from("personal").select("*").order("nombre");
   personalList = data || [];
 }
+async function loadLideres(){
+  lideresGrupo = {};
+  if(!isCoordinador() || isLider()) return;
+  const { data } = await sb.rpc("lideres_grupo");
+  (data||[]).forEach(r => { lideresGrupo[r.personal_id] = !!r.activo; });
+}
 async function loadCambios(){
   if(!(isAdmin() || isCoordinador())){ cambiosList = []; return; }
   const { data } = await sb.from("personal_cambios").select("*").order("created_at", { ascending:false }).limit(150);
@@ -2105,7 +2114,7 @@ async function openDotacion(){
   menuOpen = false; showDotacion = true; personForm = null; dotMsg = null; dotacionSearch = "";
   dotacionGrupo = isCoordinador() ? (profile.grupo || "") : (dotacionGrupo || "");
   render();
-  await Promise.all([loadPersonal(), loadCambios()]);
+  await Promise.all([loadPersonal(), loadCambios(), loadLideres()]);
   render();
 }
 function closeDotacion(){ showDotacion = false; personForm = null; render(); }
@@ -2126,7 +2135,8 @@ function renderDotacionList(){
         <button data-dot-solicitar="${p.id}" style="background:#006B75;color:#fff;border:none;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">Solicitar EPP</button>
         ${isAdmin() ? `<button data-dot-edit="${p.id}" style="border:1px solid #E4DDD5;background:#fff;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;color:#334155;cursor:pointer;">Editar</button>
         <button data-dot-baja-admin="${p.id}" style="border:none;background:#fdeae4;color:#c0391a;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">Dar de baja</button>` : ""}
-        ${isCoordinador() ? `<button data-dot-baja-req="${p.id}" style="border:none;background:#fdeae4;color:#c0391a;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">Pedir baja</button>` : ""}
+        ${isCoordinador() && !isLider() ? `<button data-dot-baja-req="${p.id}" style="border:none;background:#fdeae4;color:#c0391a;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;">Pedir baja</button>` : ""}
+        ${isCoordinador() && !isLider() && (p.id in lideresGrupo) ? `<button data-lider-toggle="${p.id}" data-lider-on="${lideresGrupo[p.id]?1:0}" style="border:1px solid ${lideresGrupo[p.id]?'#2E7D4F':'#E4DDD5'};background:${lideresGrupo[p.id]?'#E3F4EA':'#fff'};border-radius:10px;padding:6px 10px;font-size:12px;font-weight:700;color:${lideresGrupo[p.id]?'#1d5a38':'#475569'};cursor:pointer;">Químico Líder: ${lideresGrupo[p.id]?"Sí":"No"}</button>` : ""}
       </div>
     </div>`).join("");
 }
@@ -2170,7 +2180,7 @@ function renderDotacionModal(){
         <option value="">Todos los grupos (${activePersonal().length})</option>
         ${grupos.map(x => `<option value="${x.g}" ${dotacionGrupo===x.g?'selected':''}>${x.g} (${x.n})</option>`).join("")}
       </select>` : `<div style="font-size:12px;color:#64748b;margin-bottom:8px;">${profile.grupo || "Sin grupo"} · ${activePersonal().filter(p=>p.grupo===profile.grupo).length} personas</div>`}
-      ${personForm ? renderPersonForm() : (isAdmin() || isCoordinador() ? `<button class="menu-item" id="dot-add" style="border:1px dashed #006B75;border-radius:10px;margin-bottom:10px;color:#00525B;">${isAdmin() ? "+ Agregar persona" : "+ Pedir alta de persona"}</button>` : "")}
+      ${personForm ? renderPersonForm() : (isAdmin() || (isCoordinador() && !isLider()) ? `<button class="menu-item" id="dot-add" style="border:1px dashed #006B75;border-radius:10px;margin-bottom:10px;color:#00525B;">${isAdmin() ? "+ Agregar persona" : "+ Pedir alta de persona"}</button>` : "")}
       <input type="text" id="dot-search" placeholder="Buscar por nombre o RUT" value="${escAttr(dotacionSearch)}" />
       <div id="dot-list">${renderDotacionList()}</div>
       ${isCoordinador() && mine.length ? `<div style="border-top:1px solid #f1f5f9;margin-top:12px;padding-top:12px;">
@@ -2192,6 +2202,14 @@ function attachDotacionItems(){
     const { error } = await sb.from("personal").update({ activo:false }).eq("id", p.id);
     dotMsg = error ? { type:"err", text:error.message } : { type:"ok", text:`${p.nombre} fue dado de baja.` };
     await loadPersonal(); render();
+  }));
+  document.querySelectorAll("[data-lider-toggle]").forEach(el => el.addEventListener("click", async () => {
+    const p = personalList.find(x => x.id === el.dataset.liderToggle); if(!p) return;
+    const quitar = el.dataset.liderOn === "1";
+    if(!confirm(quitar ? `¿Quitar el perfil de Químico Líder a ${p.nombre}? No podrá entrar a la app hasta que lo vuelvas a activar.` : `¿Activar el perfil de Químico Líder para ${p.nombre}?`)) return;
+    const { error } = await sb.rpc("set_quimico_lider", { p_personal_id: p.id, p_activo: !quitar });
+    dotMsg = error ? { type:"err", text:error.message } : { type:"ok", text: quitar ? `${p.nombre} ya no es Químico Líder.` : `${p.nombre} fue activado como Químico Líder.` };
+    await loadLideres(); render();
   }));
   document.querySelectorAll("[data-dot-baja-req]").forEach(el => el.addEventListener("click", async () => {
     const p = personalList.find(x => x.id === el.dataset.dotBajaReq); if(!p) return;
