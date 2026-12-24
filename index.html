@@ -178,6 +178,8 @@
 .fecha-bar select{flex:1;min-width:0;border:1.5px solid #E4DDD5;background:#fff;border-radius:12px;padding:9px 10px;font-size:14px;font-weight:600;color:#00525B;font-family:inherit;}
 .fecha-note{margin:0 16px 8px;font-size:12px;color:#64748b;}
 .fecha-note a{color:#006B75;font-weight:700;}
+.home-sec{display:flex;justify-content:space-between;align-items:baseline;margin:14px 18px 8px;font-size:15px;color:#1e293b;}
+.home-sec span{font-size:12px;font-weight:700;color:#D14A22;}
 </style>
 </head>
 <body>
@@ -234,6 +236,7 @@ let newPasswordValue = "", newPasswordConfirm = "";
 let cargos = [], centrosCosto = [], empresaContrato = "";
 
 let tab = "espera";
+let navView = "home"; // "home" | "list"
 let verFecha = "ultima"; // "ultima" | "todo" | "YYYY-MM-DD"
 function fechaKey(s){ return new Date(s.created_at).toLocaleDateString("en-CA",{timeZone:"America/Santiago"}); }
 function fechaLabel(k){ const [y,m,d]=k.split("-"); return d+"-"+m+"-"+y; }
@@ -563,7 +566,7 @@ function traducirError(msg){
 
 async function doLogout(){
   await sb.auth.signOut();
-  session = null; profile = null; view = "login"; menuOpen = false;
+  session = null; profile = null; view = "login"; menuOpen = false; navView = "home";
   render();
 }
 
@@ -1286,6 +1289,7 @@ const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que s
   [()=>showDotacion,          ()=>{ showDotacion = false; personForm = null; }],
   [()=>showInventory,         ()=>{ showInventory = false; }],
   [()=>menuOpen,              ()=>{ menuOpen = false; }],
+  [()=>navView === "list",     ()=>{ navView = "home"; }],
 ];
 /* ---- Borradores: se arman varias solicitudes (una por operador) y se envían todas juntas ---- */
 let drafts = {}, draftErrors = {}, sendingDrafts = false; // drafts: { personId: { selection } }
@@ -1461,9 +1465,67 @@ function renderCta(){
 }
 function renderBottomNav(){
   const ni = (id, icon, label, on) => `<button class="nav-item ${on?'on':''}" id="${id}">${icon}<span>${label}</span></button>`;
-  return `<nav class="bottom-nav">${ni("nav-home", NAV.home, "Inicio", true)}${ni("nav-list", NAV.list, "Solicitudes")}${isGestor() ? ni("nav-inv", NAV.box, "Inventario") : (isCoordinador() ? ni("nav-dot", NAV.users, "Personal") : "")}${ni("menu-btn", NAV.menu, "Menú")}</nav>`;
+  return `<nav class="bottom-nav">${ni("nav-home", NAV.home, "Inicio", navView==="home")}${ni("nav-list", NAV.list, "Solicitudes", navView==="list")}${isGestor() ? ni("nav-inv", NAV.box, "Inventario") : (isCoordinador() ? ni("nav-dot", NAV.users, "Personal") : "")}${ni("menu-btn", NAV.menu, "Menú")}</nav>`;
 }
 
+function renderSolCard(s, rech){
+  return `
+        <div class="card">
+          <div class="card-top">
+            <div class="avatar">${initialsOf(s.worker_name)}</div>
+            <div class="c-info"><div class="worker">${s.worker_name}</div><div class="date">${new Date(s.created_at).toLocaleString('es-CL')}</div></div>
+            <span class="st-chip st-${s.status}">${(STATUS[s.status]||{}).label||""}</span>
+          </div>
+          <div class="dept">${ICONS.building} ${s.department}</div>
+          ${isSupervisor() && s.created_by_name ? `<div class="dept" style="font-size:11px;">Ingresada por ${s.created_by_name}</div>` : ""}
+          ${s.foto_url?`<img src="${s.foto_url}" class="foto-thumb" />`:""}
+          ${s.motivo?`<div class="motivo">"${s.motivo}"</div>`:""}
+          <ul class="items" style="list-style:none;padding:0;">
+            ${rech ? `
+              ${(s.solicitud_items||[]).filter(it => it.status === "rechazado").map(it => `
+                <li style="padding:6px 0;border-bottom:1px solid #f1f5f9;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <span>• ${itemName(it.item_id)}${it.option_value?` (${it.option_value})`:''} — ${qtyWithUnit(it.qty, inventory.find(i=>i.id===it.item_id)?.unit)}${it.motivo?` <span class="motivo">· ${it.motivo}</span>`:""}</span>
+                    <button data-ver-reporte="${it.id}" style="border:none;background:#f1f5f9;color:#334155;border-radius:6px;padding:3px 8px;font-size:10px;font-weight:700;cursor:pointer;">${ICONS.download} Reporte</button>
+                  </div>
+                  ${it.motivo_rechazo ? `<div class="motivo" style="margin-top:3px;">"${it.motivo_rechazo}"</div>` : ""}
+                </li>
+              `).join("")}
+              <button data-ver-reporte-agrupado="${s.id}" style="border:1px solid #E4DDD5;background:#fff;color:#334155;border-radius:10px;padding:8px;font-size:12px;font-weight:700;cursor:pointer;width:100%;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:6px;">${ICONS.download} Reporte agrupado de esta solicitud</button>
+            ` : `
+              ${(s.solicitud_items||[]).filter(it => it.status !== "rechazado").map(it => {
+                const st = it.status || "pendiente";
+                return `
+                <li style="display:flex;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid #f1f5f9;">
+                  <span>• ${itemName(it.item_id)}${it.option_value?` (${it.option_value})`:''} — ${qtyWithUnit(it.qty, inventory.find(i=>i.id===it.item_id)?.unit)}${isSupervisor() && st==="pendiente"?` <span style="font-size:10px;">(stock: ${stockLabel(it.option_value ? sizeStock(it.item_id, it.option_value) : (inventory.find(i=>i.id===it.item_id)?.stock ?? 0))})</span>`:''}${it.motivo?` <span class="motivo">· ${it.motivo}</span>`:""}</span>
+                  ${isGestor() && st==="pendiente" ? `
+                    <span style="display:flex;gap:6px;margin-left:8px;">
+                      <button class="ib ib-ok" aria-label="Aprobar" title="Aprobar" data-item-action="autorizado" data-item-id="${it.id}" data-sol-id="${s.id}">${MI.check}</button>
+                      <button class="ib ib-no" aria-label="Rechazar" title="Rechazar" data-open-reject="${it.id}" data-open-reject-sol="${s.id}">${MI.x}</button>
+                    </span>` : st==="autorizado" ? `<span style="font-size:10px;font-weight:700;color:${STATUS.autorizadas.hex};">Autorizado</span>` : ""}
+                </li>`;
+              }).join("")}
+            `}
+          </ul>
+          ${(isGestor() || isCoordinador()) && !rech && s.status==="autorizadas" ? `
+            <button class="btn-main" data-generar-cert="${s.id}">Marcar como entregado (genera registro)</button>` : ""}
+          ${!rech && s.status==="finalizadas" ? `
+            <button class="btn-ghost" data-ver-cert="${s.id}">${ICONS.download} Ver registro (PDF)</button>` : ""}
+        </div>
+  `;
+}
+
+function renderHomeBody(counts){
+  const pend = solicitudes.filter(s => s.status === "espera" || s.status === "autorizadas")
+    .sort((a,b)=> new Date(b.created_at) - new Date(a.created_at));
+  const top = pend.slice(0,4);
+  return `${renderCta()}
+    <div class="home-sec"><b>Requieren atención</b>${pend.length?`<span>${pend.length} pendiente${pend.length===1?"":"s"}</span>`:""}</div>
+    <main id="lista">
+      ${top.length===0 ? `<div class="empty" style="color:#2E7D4F">${ICONS.fileText}<span style="color:#64748b;">Todo al día, no hay solicitudes pendientes</span></div>` : top.map(s=>renderSolCard(s,false)).join("")}
+      <button class="btn-ghost" id="home-ver-todas" style="margin-top:6px;">Ver todas las solicitudes</button>
+    </main>`;
+}
 function renderMainApp(){
   const app = document.getElementById("app");
   const visibleTabs = isSupervisor() ? STATUS_ORDER : STATUS_ORDER.filter(k => k !== "no_realizados");
@@ -1494,7 +1556,7 @@ function renderMainApp(){
 
   app.innerHTML = `
     ${renderHero(counts, unreadCount)}
-    ${renderCta()}
+    ${navView === "home" ? renderHomeBody(counts) : `
     <div class="chips" id="chips">
       ${visibleTabs.map(key => `<button class="chip ${tab===key?'on':''}" data-tab="${key}">${STATUS[key].label}${counts[key]>0?` <b>${counts[key]}</b>`:''}</button>`).join("")}
     </div>
@@ -1513,50 +1575,9 @@ function renderMainApp(){
       ${filtered.length===0 ? `
         <div class="empty" style="color:${STATUS[tab].hex}">${ICONS.fileText}<span style="color:#64748b;">Sin solicitudes</span></div>
       ` : filtered.map(s => `
-        <div class="card">
-          <div class="card-top">
-            <div class="avatar">${initialsOf(s.worker_name)}</div>
-            <div class="c-info"><div class="worker">${s.worker_name}</div><div class="date">${new Date(s.created_at).toLocaleString('es-CL')}</div></div>
-            <span class="st-chip st-${s.status}">${(STATUS[s.status]||{}).label||""}</span>
-          </div>
-          <div class="dept">${ICONS.building} ${s.department}</div>
-          ${isSupervisor() && s.created_by_name ? `<div class="dept" style="font-size:11px;">Ingresada por ${s.created_by_name}</div>` : ""}
-          ${s.foto_url?`<img src="${s.foto_url}" class="foto-thumb" />`:""}
-          ${s.motivo?`<div class="motivo">"${s.motivo}"</div>`:""}
-          <ul class="items" style="list-style:none;padding:0;">
-            ${tab === "no_realizados" ? `
-              ${(s.solicitud_items||[]).filter(it => it.status === "rechazado").map(it => `
-                <li style="padding:6px 0;border-bottom:1px solid #f1f5f9;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;">
-                    <span>• ${itemName(it.item_id)}${it.option_value?` (${it.option_value})`:''} — ${qtyWithUnit(it.qty, inventory.find(i=>i.id===it.item_id)?.unit)}${it.motivo?` <span class="motivo">· ${it.motivo}</span>`:""}</span>
-                    <button data-ver-reporte="${it.id}" style="border:none;background:#f1f5f9;color:#334155;border-radius:6px;padding:3px 8px;font-size:10px;font-weight:700;cursor:pointer;">${ICONS.download} Reporte</button>
-                  </div>
-                  ${it.motivo_rechazo ? `<div class="motivo" style="margin-top:3px;">"${it.motivo_rechazo}"</div>` : ""}
-                </li>
-              `).join("")}
-              <button data-ver-reporte-agrupado="${s.id}" style="border:1px solid #E4DDD5;background:#fff;color:#334155;border-radius:10px;padding:8px;font-size:12px;font-weight:700;cursor:pointer;width:100%;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:6px;">${ICONS.download} Reporte agrupado de esta solicitud</button>
-            ` : `
-              ${(s.solicitud_items||[]).filter(it => it.status !== "rechazado").map(it => {
-                const st = it.status || "pendiente";
-                return `
-                <li style="display:flex;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid #f1f5f9;">
-                  <span>• ${itemName(it.item_id)}${it.option_value?` (${it.option_value})`:''} — ${qtyWithUnit(it.qty, inventory.find(i=>i.id===it.item_id)?.unit)}${isSupervisor() && st==="pendiente"?` <span style="font-size:10px;">(stock: ${stockLabel(it.option_value ? sizeStock(it.item_id, it.option_value) : (inventory.find(i=>i.id===it.item_id)?.stock ?? 0))})</span>`:''}${it.motivo?` <span class="motivo">· ${it.motivo}</span>`:""}</span>
-                  ${isGestor() && st==="pendiente" ? `
-                    <span style="display:flex;gap:6px;margin-left:8px;">
-                      <button class="ib ib-ok" aria-label="Aprobar" title="Aprobar" data-item-action="autorizado" data-item-id="${it.id}" data-sol-id="${s.id}">${MI.check}</button>
-                      <button class="ib ib-no" aria-label="Rechazar" title="Rechazar" data-open-reject="${it.id}" data-open-reject-sol="${s.id}">${MI.x}</button>
-                    </span>` : st==="autorizado" ? `<span style="font-size:10px;font-weight:700;color:${STATUS.autorizadas.hex};">Autorizado</span>` : ""}
-                </li>`;
-              }).join("")}
-            `}
-          </ul>
-          ${(isGestor() || isCoordinador()) && tab !== "no_realizados" && s.status==="autorizadas" ? `
-            <button class="btn-main" data-generar-cert="${s.id}">Marcar como entregado (genera registro)</button>` : ""}
-          ${tab !== "no_realizados" && s.status==="finalizadas" ? `
-            <button class="btn-ghost" data-ver-cert="${s.id}">${ICONS.download} Ver registro (PDF)</button>` : ""}
-        </div>
+        ${renderSolCard(s, tab === "no_realizados")}
       `).join("")}
-    </main>
+    </main>`}
 
     ${renderBottomNav()}
 
@@ -2250,8 +2271,9 @@ function renderCambiosModal(){
 
 function attachAppEvents(){
   document.getElementById("menu-btn")?.addEventListener("click", ()=>{ menuOpen=true; render(); });
-  document.getElementById("nav-home")?.addEventListener("click", ()=>{ window.scrollTo({top:0,behavior:"smooth"}); });
-  document.getElementById("nav-list")?.addEventListener("click", ()=>{ document.getElementById("chips")?.scrollIntoView({behavior:"smooth",block:"start"}); });
+  document.getElementById("nav-home")?.addEventListener("click", ()=>{ if(navView!=="home"){ navView="home"; render(); } window.scrollTo({top:0,behavior:"smooth"}); });
+  document.getElementById("nav-list")?.addEventListener("click", ()=>{ if(navView!=="list"){ navView="list"; render(); } window.scrollTo({top:0}); });
+  document.getElementById("home-ver-todas")?.addEventListener("click", ()=>{ navView="list"; render(); window.scrollTo({top:0}); });
   document.getElementById("nav-inv")?.addEventListener("click", ()=>{ menuOpen=false; invCat="epp"; showInventory=true; render(); });
   document.getElementById("nav-dot")?.addEventListener("click", openDotacion);
   document.getElementById("cta-drafts")?.addEventListener("click", ()=>{ menuOpen=false; formPerson=null; openPersonPicker(); });
