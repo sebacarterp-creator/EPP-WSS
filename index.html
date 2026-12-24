@@ -1292,7 +1292,7 @@ const BACK_LAYERS = [ // de adentro hacia afuera: el primero abierto es el que s
   [()=>showDotacion,          ()=>{ showDotacion = false; personForm = null; }],
   [()=>showInventory,         ()=>{ showInventory = false; }],
   [()=>menuOpen,              ()=>{ menuOpen = false; }],
-  [()=>navView === "list",     ()=>{ navView = "home"; }],
+  [()=>navView !== "home",     ()=>{ navView = "home"; personForm = null; }],
 ];
 /* ---- Borradores: se arman varias solicitudes (una por operador) y se envían todas juntas ---- */
 let drafts = {}, draftErrors = {}, sendingDrafts = false; // drafts: { personId: { selection } }
@@ -1468,7 +1468,7 @@ function renderCta(){
 }
 function renderBottomNav(){
   const ni = (id, icon, label, on) => `<button class="nav-item ${on?'on':''}" id="${id}">${icon}<span>${label}</span></button>`;
-  return `<nav class="bottom-nav">${ni("nav-home", NAV.home, "Inicio", navView==="home")}${ni("nav-list", NAV.list, "Solicitudes", navView==="list")}${isGestor() ? ni("nav-inv", NAV.box, "Inventario") : (isCoordinador() ? ni("nav-dot", NAV.users, "Personal") : "")}${ni("menu-btn", NAV.menu, "Menú")}</nav>`;
+  return `<nav class="bottom-nav">${ni("nav-home", NAV.home, "Inicio", navView==="home")}${ni("nav-list", NAV.list, "Solicitudes", navView==="list")}${isGestor() ? ni("nav-inv", NAV.box, "Inventario") : (isCoordinador() ? ni("nav-dot", NAV.users, "Personal", navView==="personal") : "")}${ni("menu-btn", NAV.menu, "Menú")}</nav>`;
 }
 
 function renderSolCard(s, rech){
@@ -1559,7 +1559,7 @@ function renderMainApp(){
 
   app.innerHTML = `
     ${renderHero(counts, unreadCount)}
-    ${navView === "home" ? renderHomeBody(counts) : `
+    ${navView === "personal" ? `<main style="padding:0 16px 90px;">${renderDotacionModal(true)}</main>` : navView === "home" ? renderHomeBody(counts) : `
     <div class="chips" id="chips">
       ${visibleTabs.map(key => `<button class="chip ${tab===key?'on':''}" data-tab="${key}">${STATUS[key].label}${counts[key]>0?` <b>${counts[key]}</b>`:''}</button>`).join("")}
     </div>
@@ -2111,7 +2111,8 @@ function attachPickerItems(){
 
 /* ---- Panel de dotación ---- */
 async function openDotacion(){
-  menuOpen = false; showDotacion = true; personForm = null; dotMsg = null; dotacionSearch = "";
+  menuOpen = false; personForm = null; dotMsg = null; dotacionSearch = "";
+  if(isCoordinador()){ navView = "personal"; showDotacion = false; } else showDotacion = true;
   dotacionGrupo = isCoordinador() ? (profile.grupo || "") : (dotacionGrupo || "");
   render();
   await Promise.all([loadPersonal(), loadCambios(), loadLideres()]);
@@ -2168,13 +2169,13 @@ function estadoCambioLabel(c){
   const col = c.estado === "aprobado" ? "#1d7a41" : c.estado === "rechazado" ? "#c0391a" : "#8A2E10";
   return `<span style="font-size:10px;font-weight:700;color:${col};text-transform:uppercase;">${c.estado}</span>`;
 }
-function renderDotacionModal(){
+function renderDotacionModal(inline){
   const grupos = GRUPOS.map(g => ({ g, n: activePersonal().filter(p => p.grupo === g).length }));
   const mine = cambiosList.filter(c => c.solicitado_por === session.user.id).slice(0, 10);
   return `
-  <div class="overlay" id="dot-overlay">
+  ${inline ? `<div class="dot-page"><div class="home-sec" style="margin-left:0;margin-right:0;"><b>Mi dotación</b></div>` : `<div class="overlay" id="dot-overlay">
     <div class="sheet">
-      <div class="sheet-head"><h2 style="display:flex;align-items:center;gap:8px;">${ICONS.user} ${isAdmin() ? "Dotación" : "Mi dotación"}</h2><button class="icon-btn" id="dot-close">${ICONS.x}</button></div>
+      <div class="sheet-head"><h2 style="display:flex;align-items:center;gap:8px;">${ICONS.user} ${isAdmin() ? "Dotación" : "Mi dotación"}</h2><button class="icon-btn" id="dot-close">${ICONS.x}</button></div>`}
       ${dotMsg ? `<div class="${dotMsg.type==='ok'?'auth-ok':'auth-error'}">${dotMsg.text}</div>` : ""}
       ${isGestor() ? `<select id="dot-grupo" style="width:100%;border:1px solid #E4DDD5;border-radius:10px;padding:8px;font-size:13px;margin-bottom:8px;">
         <option value="">Todos los grupos (${activePersonal().length})</option>
@@ -2187,8 +2188,8 @@ function renderDotacionModal(){
         <label>Mis solicitudes de dotación</label>
         ${mine.map(c => `<div class="card" style="margin-bottom:6px;"><div style="font-size:12px;color:#334155;"><b>${c.tipo === "alta" ? "Alta" : "Baja"}</b> · ${c.nombre} ${estadoCambioLabel(c)}</div><div class="date">${new Date(c.created_at).toLocaleString('es-CL')}</div></div>`).join("")}
       </div>` : ""}
-    </div>
-  </div>`;
+    ${inline ? `</div>` : `</div>
+  </div>`}`;
 }
 function attachDotacionItems(){
   document.querySelectorAll("[data-dot-solicitar]").forEach(el => el.addEventListener("click", () => pickPerson(el.dataset.dotSolicitar)));
@@ -2289,8 +2290,8 @@ function renderCambiosModal(){
 
 function attachAppEvents(){
   document.getElementById("menu-btn")?.addEventListener("click", ()=>{ menuOpen=true; render(); });
-  document.getElementById("nav-home")?.addEventListener("click", ()=>{ if(navView!=="home"){ navView="home"; render(); } window.scrollTo({top:0,behavior:"smooth"}); });
-  document.getElementById("nav-list")?.addEventListener("click", ()=>{ if(navView!=="list"){ navView="list"; render(); } window.scrollTo({top:0}); });
+  document.getElementById("nav-home")?.addEventListener("click", ()=>{ if(navView!=="home"){ navView="home"; personForm=null; render(); } window.scrollTo({top:0,behavior:"smooth"}); });
+  document.getElementById("nav-list")?.addEventListener("click", ()=>{ if(navView!=="list"){ navView="list"; personForm=null; render(); } window.scrollTo({top:0}); });
   document.getElementById("home-ver-todas")?.addEventListener("click", ()=>{ navView="list"; render(); window.scrollTo({top:0}); });
   document.getElementById("nav-inv")?.addEventListener("click", ()=>{ menuOpen=false; invCat="epp"; showInventory=true; render(); });
   document.getElementById("nav-dot")?.addEventListener("click", openDotacion);
