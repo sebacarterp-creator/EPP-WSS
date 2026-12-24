@@ -307,8 +307,8 @@ function movementLabel(m){
   else detalle = `Sin cambio de cantidad (stock ${after})`;
   return `${tipo}: ${detalle}`;
 }
-const ROL_LABEL = { administrador:"Administrador", supervisor:"Coordinador", bodega:"Encargado de Bodega", trabajador:"Trabajador" };
-const ROLES_LIST = ["administrador","supervisor","bodega","trabajador"];
+const ROL_LABEL = { administrador:"Administrador", supervisor:"Coordinador", lider:"Químico Líder", bodega:"Encargado de Bodega", trabajador:"Trabajador" };
+const ROLES_LIST = ["administrador","supervisor","lider","bodega","trabajador"]; // "lider" = Coordinador con la marca Químico Líder
 function rolLabel(r){ return ROL_LABEL[r] || r || ""; }
 function isAdmin(){ return !!profile && profile.rol === "administrador"; }
 function isBodega(){ return !!profile && profile.rol === "bodega"; }
@@ -852,8 +852,9 @@ async function createUser(){
   if(!f.username.trim() || !f.password || !f.nombre.trim() || !f.rut.trim()){
     userMgmtMsg = { type:"err", text:"Completa usuario, contraseña, nombre completo y RUT." }; render(); return;
   }
-  if(f.rol === "supervisor" && !f.grupo){ userMgmtMsg = { type:"err", text:"Un Coordinador debe tener un grupo asignado." }; render(); return; }
-  const r = await callAdminFn({ action:"create_user", ...f, username:f.username.trim() });
+  if((f.rol === "supervisor" || f.rol === "lider") && !f.grupo){ userMgmtMsg = { type:"err", text:"Un Coordinador o Químico Líder debe tener un grupo asignado." }; render(); return; }
+  const esLider = f.rol === "lider";
+  const r = await callAdminFn({ action:"create_user", ...f, rol: esLider ? "supervisor" : f.rol, lider: esLider, username:f.username.trim() });
   if(r.error){ userMgmtMsg = { type:"err", text:r.error }; render(); return; }
   userMgmtMsg = { type:"ok", text:`Usuario "${f.username.trim().toLowerCase()}" creado. Entrégale su usuario y su contraseña.` };
   newUserForm = null;
@@ -882,12 +883,12 @@ async function openUserManagement(){
   render();
 }
 function closeUserManagement(){ showUserManagement = false; editingUser = null; render(); }
-function startEditUser(id){ editingUser = { ...usersList.find(u=>u.id===id) }; render(); }
+function startEditUser(id){ editingUser = { ...usersList.find(u=>u.id===id) }; if(editingUser.rol === "supervisor" && editingUser.lider) editingUser.rol = "lider"; render(); }
 function cancelEditUser(){ editingUser = null; render(); }
 function setEditingUserField(field, val){ editingUser[field] = val; }
 async function saveEditUser(){
   await sb.from("profiles").update({
-    rol: editingUser.rol, cargo: editingUser.cargo, centro_costo: editingUser.centro_costo, grupo: editingUser.grupo || null,
+    rol: editingUser.rol === "lider" ? "supervisor" : editingUser.rol, lider: editingUser.rol === "lider", cargo: editingUser.cargo, centro_costo: editingUser.centro_costo, grupo: editingUser.grupo || null,
   }).eq("id", editingUser.id);
   editingUser = null;
   const { data } = await sb.from("profiles").select("*").order("nombre");
@@ -1929,7 +1930,7 @@ function renderUserManagementModal(){
               <button id="cancel-user-btn" style="flex:1;background:#f1f5f9;color:#334155;border:none;border-radius:10px;padding:8px;font-weight:700;font-size:12px;cursor:pointer;">Cancelar</button>
             </div>
           ` : `
-            <div style="font-size:12px;color:#475569;">Rol: <b>${rolLabel(u.rol)}</b></div>
+            <div style="font-size:12px;color:#475569;">Rol: <b>${u.rol === "supervisor" && u.lider ? "Químico Líder" : rolLabel(u.rol)}</b></div>
             <div style="font-size:12px;color:#475569;">Cargo: ${u.cargo || '—'}</div>
             <div style="font-size:12px;color:#475569;">Centro de costo: ${u.centro_costo || '—'}</div>
             <div style="font-size:12px;color:#475569;margin-bottom:8px;">Grupo: ${u.grupo || '—'}</div>
