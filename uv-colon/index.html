@@ -79,12 +79,15 @@ const dot = level => { const e = el("span", null, "dot"); e.style.background = C
 const local = () => { const p = {}; for (const x of new Intl.DateTimeFormat("en-US", { timeZone: ZONE, year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date())) p[x.type] = +x.value; return { day: Date.UTC(p.year, p.month - 1, p.day) / 864e5, hour: p.hour }; };
 const dayName = d => { const s = new Intl.DateTimeFormat("es-CL", { timeZone: "UTC", weekday: "long", day: "numeric" }).format(new Date(d * 864e5)).replace(",", ""); return s[0].toUpperCase() + s.slice(1); };
 
-// Los datos vienen de Open-Meteo y, si falla, de CurrentUVIndex. La última descarga queda guardada en el teléfono.
+// Los datos vienen de CurrentUVIndex y, si falla y no hay nada guardado, de Open-Meteo. La última descarga queda guardada en el teléfono.
 const PLACE = { lat: "-34.09", lon: "-70.45" };
 const get = async url => { const r = await fetch(url); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); };
-const download = async () => {
-  try { const d = await get("https://api.open-meteo.com/v1/forecast?latitude=" + PLACE.lat + "&longitude=" + PLACE.lon + "&hourly=uv_index&forecast_days=7&timezone=America%2FSantiago&timeformat=unixtime"); return d.hourly.time.map((t, i) => [t * 1000, d.hourly.uv_index[i]]); }
-  catch (e) { const d = await get("https://currentuvindex.com/api/v1/uvi?latitude=" + PLACE.lat + "&longitude=" + PLACE.lon); return [...(d.history || []), d.now, ...d.forecast].map(h => [Date.parse(h.time), h.uvi]); }
+const clean = list => { const l = list.filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1])).sort((a, b) => a[0] - b[0]); if (!l.length) throw new Error("sin datos"); return l; };
+const download = async old => {
+  try { const d = await get("https://currentuvindex.com/api/v1/uvi?latitude=" + PLACE.lat + "&longitude=" + PLACE.lon), l = clean([...(d.history || []), d.now, ...d.forecast].map(h => [Date.parse(h.time), h.uvi]));
+    return { at: Date.now(), main: true, list: [...(old && old.main ? old.list.filter(x => x[0] < l[0][0] && x[0] > Date.now() - 864e5) : []), ...l] }; }   // la fuente trae unas 7 h hacia atrás: la mañana se conserva
+  catch (e) { if (old && old.main && Date.now() - old.at < 864e5) return old;
+    const d = await get("https://api.open-meteo.com/v1/forecast?latitude=" + PLACE.lat + "&longitude=" + PLACE.lon + "&hourly=uv_index&forecast_days=7&timezone=America%2FSantiago&timeformat=unixtime"); return { at: Date.now(), main: false, list: clean(d.hourly.time.map((t, i) => [t * 1000, d.hourly.uv_index[i]])) }; }
 };
 const FMT = new Intl.DateTimeFormat("en-US", { timeZone: ZONE, year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", hourCycle: "h23" });
 const shape = saved => {   // hoy, o mañana cuando hoy ya no queda radiación
@@ -92,16 +95,16 @@ const shape = saved => {   // hoy, o mañana cuando hoy ya no queda radiación
   for (const [at, uv] of saved.list) { const p = {}; for (const x of FMT.formatToParts(new Date(at))) p[x.type] = +x.value; const d = Date.UTC(p.year, p.month - 1, p.day) / 864e5; if (!days.has(d)) days.set(d, []); days.get(d).push({ at, h: p.hour, uv }); }
   const today = local().day, left = (days.get(today) || []).some(x => x.at + 36e5 > now && x.uv >= .5), day = left || !days.has(today + 1) ? (days.has(today) ? today : [...days.keys()].pop()) : today + 1;
   const peak = d => Math.round(Math.max(...days.get(d).map(x => x.uv)));
-  return { at: Math.floor(saved.at / 36e5), day, hours: Array.from({ length: 15 }, (_, i) => Math.round((days.get(day).find(x => x.h === FIRST + i) || { uv: 0 }).uv)), days: [1, 2, 3, 4, 5, 6].filter(i => days.has(day + i)).map(i => peak(day + i)) };
+  return { at: Math.floor(saved.at / 36e5), day, top: days.get(day).reduce((a, b) => b.uv > a.uv ? b : a).h, hours: Array.from({ length: 15 }, (_, i) => Math.round((days.get(day).find(x => x.h === FIRST + i) || { uv: 0 }).uv)), days: [1, 2, 3, 4, 5, 6].filter(i => days.has(day + i) && days.get(day + i).some(x => x.h === 16)).map(i => peak(day + i)) };
 };
 let saved = null;
-try { const x = JSON.parse(localStorage.getItem("uv-colon")); if (x && x.list && x.list.length) saved = x; } catch (e) {}
+try { const x = JSON.parse(localStorage.getItem("uv-colon-2")); if (x && x.list && x.list.length) saved = x; } catch (e) {}
 
 const draw = () => {
   const data = saved && shape(saved);
   $("msg").hidden = !!data; $("data").style.display = data ? "flex" : "none"; $("data").hidden = !data;
   if (!data) return;
-  const { day, hour } = local(), diff = data.day - day, max = Math.max(...data.hours), level = levelOf(max), peak = FIRST + data.hours.indexOf(max);
+  const { day, hour } = local(), diff = data.day - day, max = Math.max(...data.hours), level = levelOf(max), peak = data.top;
   const name = d => d === day ? "Hoy" : d === day + 1 ? "Mañana" : dayName(d), age = Math.floor(Date.now() / 36e5) - data.at;
   $("when").textContent = (diff === 0 ? "Máximo" : name(data.day)) + ", " + peak + ":00";
   $("max").textContent = max; $("level").replaceChildren(dot(level), document.createTextNode(LEVELS[level]));
@@ -119,7 +122,7 @@ const draw = () => {
 const update = async () => {
   draw();
   if (saved && Date.now() - saved.at < 18e5) return;
-  try { const list = (await download()).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1])).sort((a, b) => a[0] - b[0]); if (!list.length) throw new Error("sin datos"); saved = { at: Date.now(), list }; try { localStorage.setItem("uv-colon", JSON.stringify(saved)); } catch (e) {} draw(); }
+  try { saved = await download(saved); try { localStorage.setItem("uv-colon-2", JSON.stringify(saved)); } catch (e) {} draw(); }
   catch (e) { if (!saved) $("msg").textContent = "No pude cargar los datos. Revisa tu conexión a internet y vuelve a abrir la página."; }
 };
 update();
