@@ -1,0 +1,33 @@
+{
+  "id": "./",
+  "name": "Índice UV",
+  "short_name": "Índice UV",
+  "description": "Índice UV y consejos de protección para Caletones, Colón, Sewell y Rancagua",
+  "lang": "es-CL",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1d62a0",
+  "theme_color": "#1d62a0",
+  "icons": [
+    {
+      "src": "icono-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icono-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icono-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
