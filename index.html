@@ -676,7 +676,8 @@ async function sendAllDrafts(){
 /* ---- Inventario (admin) ---- */
 async function adjustStock(id, delta){
   const item = inventory.find(i=>i.id===id);
-  const before = item.stock, after = Math.max(0, before + delta);
+  const before = item.stock, after = (delta < 0 && before + delta < 0) ? Math.max(0, before) : before + delta; // el ajuste manual no baja de 0; el negativo solo lo generan las entregas
+  if(after === before) return;
   await sb.from("epp_items").update({ stock: after }).eq("id", id);
   await logMovement(id, item.name, "ajuste", before, after);
   await loadInventory(); render();
@@ -684,7 +685,8 @@ async function adjustStock(id, delta){
 async function adjustSizeStock(itemId, optionValue, delta){
   const item = inventory.find(i=>i.id===itemId);
   const before = sizeStock(itemId, optionValue);
-  const after = Math.max(0, before + delta);
+  const after = (delta < 0 && before + delta < 0) ? Math.max(0, before) : before + delta;
+  if(after === before) return;
   await sb.from("epp_item_sizes").upsert({ item_id:itemId, option_value:optionValue, stock:after });
   await logMovement(itemId, `${item.name} (${optionValue})`, "ajuste", before, after, optionValue);
   await loadInventory(); render();
